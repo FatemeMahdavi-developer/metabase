@@ -5,9 +5,11 @@ namespace App\Domain\Analytics\Drivers;
 use PDO;
 use RuntimeException;
 
-class PostgresDriver implements DatabaseDriver
+class PostgresDriver implements DatabaseDriver, ProvidesResultColumns
 {
     private PDO $pdo;
+
+    private array $resultColumns = [];
 
     public function __construct(array $configuration)
     {
@@ -45,7 +47,8 @@ class PostgresDriver implements DatabaseDriver
                 JOIN LATERAL unnest(c.confkey) WITH ORDINALITY AS rk(attnum, ordinality) ON rk.ordinality=k.ordinality
                 JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum
                 JOIN pg_attribute ra ON ra.attrelid=r.oid AND ra.attnum=rk.attnum
-                WHERE c.contype='f' AND n.nspname=:schema AND t.relname=:table", ['schema' => $table['table_schema'], 'table' => $table['table_name']]);
+                WHERE c.contype='f' AND n.nspname=:schema AND t.relname=:table
+                  AND has_table_privilege(r.oid, 'SELECT') AND has_schema_privilege(rn.oid, 'USAGE')", ['schema' => $table['table_schema'], 'table' => $table['table_name']]);
 
             return ['key' => $table['table_schema'].'.'.$table['table_name'], 'label' => $table['table_name'], 'schema' => $table['table_schema'], 'kind' => strtolower($table['table_type']), 'fields' => array_map(function ($field) use ($keys, $relations) {
                 $relation = collect($relations)->firstWhere('column_name', $field['column_name']);
@@ -62,6 +65,7 @@ class PostgresDriver implements DatabaseDriver
 
     public function select(string $sql, array $bindings = []): array
     {
+        $this->resultColumns = [];
         $statement = $this->pdo->prepare($sql);
         foreach ($bindings as $key => $value) {
             $type = match (true) {
@@ -74,6 +78,23 @@ class PostgresDriver implements DatabaseDriver
         }
         $statement->execute();
 
-        return $statement->fetchAll();
+        $rows = $statement->fetchAll();
+        $columns = [];
+        for ($index = 0; $index < $statement->columnCount(); $index++) {
+            $metadata = $statement->getColumnMeta($index);
+            if (! is_array($metadata) || ! isset($metadata['name'])) {
+                continue;
+            }
+            $rawType = (string) ($metadata['native_type'] ?? '');
+            $columns[] = ['key' => $metadata['name'], 'label' => $metadata['name'], 'type' => str_starts_with($rawType, '_') ? 'text' : ConnectionManager::fieldType($rawType), 'raw_type' => $rawType];
+        }
+        $this->resultColumns = $columns;
+
+        return $rows;
+    }
+
+    public function resultColumns(): array
+    {
+        return $this->resultColumns;
     }
 }

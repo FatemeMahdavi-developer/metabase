@@ -73,7 +73,7 @@ class AnalyticsReportResource extends Resource
                 TextColumn::make('name')->label(__('analytics.resources.columns.report_name'))->searchable()->sortable()->description(fn (AnalyticsReport $record) => $record->description)->wrap(),
                 TextColumn::make('display')->label(__('analytics.resources.columns.display'))->formatStateUsing(fn (string $state) => $displays[$state] ?? $state)->badge(),
                 TextColumn::make('folder_id')->label(__('analytics.resources.fields.folder'))->formatStateUsing(fn ($state) => AnalyticsFolder::query()->where('id', $state)->value('name') ?? __('analytics.resources.fields.no_folder'))->placeholder(__('analytics.resources.fields.no_folder'))->toggleable(),
-                TextColumn::make('updated_at')->label(__('analytics.resources.columns.updated_at'))->since()->sortable(),
+                TextColumn::make('updated_at')->label(__('analytics.resources.columns.updated_at'))->jalaliDate('Y/m/d H:i')->extraCellAttributes(['dir' => 'ltr'])->sortable(),
             ])
             ->filters([static::folderFilter(), Tables\Filters\SelectFilter::make('display')->label(__('analytics.forms.fields.display_type'))->options($displays)])
             ->recordUrl(fn (AnalyticsReport $record) => AnalyticsReportEditor::getUrl(['record' => $record->id]))

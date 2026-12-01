@@ -1,4 +1,5 @@
 import { nativeFormData, filterFormState, valueFormState, readValueState } from './native-form-state.js';
+import { rememberDateLabels, dateValueText } from './result-values';
 import { copy, uid, e, button, icon } from './ui';
 import { readQueryFilter } from './notebook-flow';
 import { chartColorEntries, chartDefaultPalette, resolveSeriesColors, hasCustomChartColor } from './chart-style';
@@ -28,6 +29,7 @@ export const nativeFormMethods = {
             const pending = this.nativeFormPending;
             if (!pending || pending.id !== event.detail.requestId || this.destroyed || pending.busy) return;
             pending.busy = true;
+            rememberDateLabels(event.detail.dateLabels);
             this.submittedFormData = nativeFormData(event.detail.data);
             try {
                 const callback = event.detail.command === 'submit' ? pending.submit : pending.commands[event.detail.command];
@@ -143,11 +145,11 @@ export const nativeFormMethods = {
         const q = this.report.query_definition;
         const names = [...new Set([...q.sql.matchAll(/\{\{([a-z][a-z0-9_]*)\}\}/g)].map(match => match[1]))];
         const parameters = names.map(key => q.parameters?.find(row => row.key === key) || { key, type: 'text', default: '', required: false });
-        return this.nativeForm('parameters', { parameters }, {}, data => { q.parameters = Object.values(data.parameters); this.queryUpdated(); });
+        return this.nativeForm('parameters', { parameters }, {}, data => { q.parameters = Object.values(data.parameters).map(({date_default, ...parameter}) => ({...parameter, ...(parameter.type === 'date' ? {default:date_default} : {})})); this.queryUpdated(); });
     },
     nativeEditorHtml(connection) {
         const q = this.report.query_definition;
-        return `<section class="mb-native-editor"><header><strong dir="ltr">SQL</strong>${button(icon('database') + e(connection?.name), 'changeSource', 'small')}${button('ویرایش SQL', 'editNativeSql')}${button('متغیرها', 'nativeParameters')}${button(icon('play') + 'نمایش نتیجه', 'runReport', 'primary')}</header><pre class="mb-sql" dir="ltr" data-sql-preview tabindex="0" aria-label="پیش‌نمایش SQL">${e(q.sql || '')}</pre>${this.sqlSchemaOpen ? `<nav class="mb-sql-schema">${(connection?.catalog || []).map(table => `<details><summary>${e(table.label)}</summary>${table.fields.map(field => button(e(field.label), 'insertSqlField', 'small', `data-key="${e(field.key)}"`)).join('')}</details>`).join('')}</nav>` : ''}<div class="mb-native-variables">${(q.parameters || []).map(row => `<span class="mb-chip">{{${e(row.key)}}} ${e(row.default ?? '')}</span>`).join('')}</div></section>`;
+        return `<section class="mb-native-editor"><header><strong dir="ltr">SQL</strong>${button(icon('database') + e(connection?.name), 'changeSource', 'small')}${button('ویرایش SQL', 'editNativeSql')}${button('متغیرها', 'nativeParameters')}${button(icon('play') + 'نمایش نتیجه', 'runReport', 'primary')}</header><pre class="mb-sql" dir="ltr" data-sql-preview tabindex="0" aria-label="پیش‌نمایش SQL">${e(q.sql || '')}</pre>${this.sqlSchemaOpen ? `<nav class="mb-sql-schema">${(connection?.catalog || []).map(table => `<details><summary>${e(table.label)}</summary>${table.fields.map(field => button(e(field.label), 'insertSqlField', 'small', `data-key="${e(field.key)}"`)).join('')}</details>`).join('')}</nav>` : ''}<div class="mb-native-variables">${(q.parameters || []).map(row => `<span class="mb-chip">{{${e(row.key)}}} ${e(row.type === 'date' ? dateValueText(row.default ?? '') : row.default ?? '')}</span>`).join('')}</div></section>`;
     },
     editNativeSql(sql = this.report.query_definition.sql) {
         if (typeof sql !== 'string') sql = this.report.query_definition.sql;

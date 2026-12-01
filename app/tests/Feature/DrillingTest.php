@@ -564,20 +564,20 @@ class DrillingTest extends TestCase
         app(DrillService::class)->options($query, $this->owner->id, [...$context, 'scope_fields' => ['total']]);
     }
 
-    public function test_date_part_filters_use_iso_weekdays_and_retain_timestamp_hours_across_drivers(): void
+    public function test_date_part_filters_use_jalali_months_and_saturday_weekdays_and_retain_timestamp_hours_across_drivers(): void
     {
-        foreach ([['day_of_week', [7], [3.0, 5.0]], ['month', [1], [1.0, 2.0, 3.0, 4.0]], ['quarter', [1], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]], ['hour', [23], [4.0]]] as [$part, $values, $expected]) {
+        foreach ([['day_of_week', [1], [4.0]], ['month', [10], [1.0, 2.0]], ['quarter', [4], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]], ['hour', [23], [4.0]]] as [$part, $values, $expected]) {
             $query = $this->query(['filters' => [['field' => 'ordered_at', 'operator' => 'in', 'date_part' => $part, 'value' => $values]]]);
             $this->assertSame($expected, array_column($this->queryResult($query)['rows'], 'id'));
         }
-        $response = $this->apply($this->query(), 'ordered_at', null, 'filter:custom', [], ['operator' => 'not_in', 'date_part' => 'day_of_week', 'value' => [7]]);
-        $this->assertSame([1.0, 2.0, 4.0, 6.0], $this->ids($response));
+        $response = $this->apply($this->query(), 'ordered_at', null, 'filter:custom', [], ['operator' => 'not_in', 'date_part' => 'day_of_week', 'value' => [1]]);
+        $this->assertSame([1.0, 2.0, 3.0, 5.0, 6.0], $this->ids($response));
         $native = $this->query(['mode' => 'native', 'sql' => 'SELECT id,ordered_at,total FROM orders ORDER BY id', 'parameters' => []]);
         $response = $this->apply($native, 'ordered_at', null, 'filter:custom', [], ['operator' => 'in', 'date_part' => 'hour', 'value' => [23]]);
         $this->assertSame([4.0], $this->ids($response));
         $runner = app(ReportRunner::class);
-        $this->assertSame('EXTRACT(ISODOW FROM field)', $runner->datePartExpression('field', 'day_of_week', 'pgsql'));
-        $this->assertSame('toDayOfWeek(toDate(field))', $runner->datePartExpression('field', 'day_of_week', 'clickhouse'));
+        $this->assertSame('((CAST(EXTRACT(ISODOW FROM field) AS INTEGER) + 1) % 7 + 1)', $runner->datePartExpression('field', 'day_of_week', 'pgsql'));
+        $this->assertSame('((toDayOfWeek(toDate(field)) + 1) % 7 + 1)', $runner->datePartExpression('field', 'day_of_week', 'clickhouse'));
         $this->assertSame('toHour(toDateTime(field))', $runner->datePartExpression('field', 'hour', 'clickhouse'));
         foreach ([['type' => 'date', 'operator' => 'in', 'date_part' => 'day_of_week', 'value' => [0]], ['type' => 'date', 'operator' => 'in', 'date_part' => 'hour', 'value' => [24]], ['type' => 'text', 'operator' => 'in', 'date_part' => 'month', 'value' => [1]], ['type' => 'date', 'operator' => 'eq', 'date_part' => 'month', 'value' => [1]]] as $invalid) {
             try {

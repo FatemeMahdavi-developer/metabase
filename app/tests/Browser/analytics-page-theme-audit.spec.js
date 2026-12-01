@@ -62,9 +62,9 @@ const dashboard = {
     ],
 };
 const compositions = [
-    'new-report-empty', 'notebook-new', 'notebook-rows', 'notebook-aggregate', 'notebook-stages',
-    'report-preview', 'report-pivot', 'sql-editor-preview', 'database-schema', 'database-data',
-    'dashboard-edit', 'dashboard-readonly', 'drill-report',
+    'new-report-empty', 'notebook-new', 'notebook-rows', 'notebook-aggregate', 'notebook-stages', 'notebook-step-previews',
+    'report-preview', 'report-pivot', 'report-chart', 'sql-editor-preview', 'database-schema', 'database-data',
+    'dashboard-edit', 'dashboard-readonly', 'drill-report', 'drill-readonly-report', 'drill-dashboard-view',
 ];
 
 test.beforeAll(async () => {
@@ -132,7 +132,7 @@ async function show(page, name) {
         app.library = structuredClone(library);
         app.sqlSchemaOpen = false; app.notebookOpen = false; app.editing = false;
         app.report = structuredClone(report); app.previewResult = null;
-        app.notebookSections = new Set();
+        app.notebookSections = new Set(); app.stepPreviewResults = {};
         if (name.startsWith('database-')) {
             root.dataset.section = 'browser';
             app.browserMode = name === 'database-data' ? 'data' : 'schema';
@@ -155,9 +155,13 @@ async function show(page, name) {
             if (name.startsWith('notebook-')) {
                 app.notebookOpen = true;
                 if (name === 'notebook-new') delete app.report.id;
-                if (name === 'notebook-aggregate' || name === 'notebook-stages') {
+                if (['notebook-aggregate', 'notebook-stages', 'notebook-step-previews'].includes(name)) {
                     app.report.query_definition = structuredClone(aggregate);
                     app.notebookSections = new Set(['0:filter','0:summarize','0:sort','0:limit']);
+                }
+                if (name === 'notebook-step-previews') {
+                    app.report.query_definition.sort = [{key:'total',direction:'desc'}];
+                    app.report.query_definition.limit_explicit = true;
                 }
                 if (name === 'notebook-stages') app.report.query_definition.stages = [{
                     mode:'rows',metrics:[],dimensions:[],filters:[{field:'total',operator:'gt',value:10}],
@@ -170,24 +174,113 @@ async function show(page, name) {
                     parameters:[{key:'category',type:'text',default:'Books',required:false}]};
                 app.sqlSchemaOpen = true;
             }
-            if (name === 'report-preview' || name === 'report-pivot' || name === 'sql-editor-preview' || name === 'drill-report') {
+            if (['report-preview', 'report-pivot', 'sql-editor-preview'].includes(name) || name.startsWith('drill-')) {
                 app.previewResult = {columns:fields,rows,meta:{duration_ms:1,truncated:false,limit:100},sql:'SELECT * FROM orders'};
+            }
+            if (name === 'report-chart') {
+                app.report.display = 'bar';
+                app.report.query_definition = structuredClone(aggregate);
+                app.previewResult = {columns:[{key:'category',label:'Category',type:'text'},{key:'total',label:'Total',type:'number'}],rows:[{category:'Books',total:320},{category:'Clothing',total:540}],meta:{duration_ms:1,truncated:false,limit:100}};
             }
             if (name === 'report-pivot') {
                 app.report.display = 'pivot';
                 app.report.visualization_settings = {x:'category',split:'ordered_at',y:'amount'};
             }
-            if (name === 'drill-report') app.drillSession = {
-                currentIndex:0,origin:{kind:'report',name:'Order details'},
-                frames:[{label:'Category: Books',selection:{color:'#2563eb'}}],
-            };
+            if (name.startsWith('drill-')) {
+                app.drillSession = {
+                    currentIndex:0,origin:{kind:name === 'drill-dashboard-view' ? 'widget' : 'report',name:'Order details'},
+                    frames:[{label:'Category: Books',selection:{color:'#2563eb'}}],
+                };
+                if (name === 'drill-readonly-report') app.library.connections = [];
+                if (name === 'drill-dashboard-view') {
+                    app.dashboardReadOnly = true; root.dataset.readOnly = 'true';
+                }
+            }
         }
         app.render();
     }, {name,library,definition,report,aggregate,rows,fields});
+    if (name === 'notebook-step-previews') {
+        for (const kind of ['data','filter','summarize','sort','limit']) {
+            await page.locator('[data-action="previewNotebookStep"][data-stage="0"][data-type="' + kind + '"]').click();
+            await expect(page.locator('.mb-step-preview[data-step-key="0:' + kind + '"] .fi-ta-table')).toBeVisible();
+        }
+    }
     if (name.startsWith('database-')) await expect(page.locator('.mb-browser-preview .mb-native-table')).toBeVisible();
     if (name.startsWith('dashboard-')) {
         await expect(page.locator('[data-widget="orders"] .mb-native-table')).toBeVisible();
         await expect(page.locator('[data-widget="chart"] canvas')).toBeVisible();
+    }
+}
+
+
+// The outer layout and report action row stay transparent; the Vendor table
+// provides its shared panel surface. Test geometry as well as paint so controls cannot be stranded
+// outside the table or hidden behind a sibling at a narrow viewport.
+async function assertResultSurfaces(page, name) {
+    const surfaces = await page.evaluate(() => {
+        const root = document.querySelector('#analytics-studio');
+        const visible = node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
+        const shells = [...root.querySelectorAll('.mb-schema-tables,.mb-preview,.mb-step-preview,.mb-preview-meta')].filter(visible);
+        const footers = [...root.querySelectorAll('.mb-preview-meta,.mb-native-table .fi-pagination')].filter(visible);
+        const results = [...root.querySelectorAll('.mb-preview-body')].filter(visible);
+        return {
+            shells:shells.map(node => ({className:node.className,background:getComputedStyle(node).backgroundColor})),
+            footerControlsFit:footers.every(footer => {
+                const bounds = footer.getBoundingClientRect();
+                return [...footer.querySelectorAll('button,select')].filter(visible).every(control => {
+                    const rect = control.getBoundingClientRect();
+                    return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+                });
+            }),
+            tableBodyHugsResult:results.every(body => {
+                const table = body.querySelector(':scope > .mb-native-table');
+                return !table || Math.abs(body.getBoundingClientRect().height - table.getBoundingClientRect().height) <= 2;
+            }),
+            footerFollowsResult:results.every(body => {
+                const footer = body.nextElementSibling;
+                return !footer?.matches('.mb-preview-meta') || footer.getBoundingClientRect().top >= body.getBoundingClientRect().bottom - 1;
+            }),
+            pageOverflow:document.documentElement.scrollWidth > innerWidth + 1,
+        };
+    });
+    for (const shell of surfaces.shells) expect(shell.background,name + ' ' + shell.className).toBe('rgba(0, 0, 0, 0)');
+    expect(surfaces.footerControlsFit,name + ' controls must stay inside their footer').toBe(true);
+    expect(surfaces.tableBodyHugsResult,name + ' table must not have an empty outer gutter below its pagination').toBe(true);
+    expect(surfaces.footerFollowsResult,name + ' footer must follow rather than overlap its result').toBe(true);
+    expect(surfaces.pageOverflow,name + ' page must not scroll horizontally').toBe(false);
+    const exportButton = page.locator('.mb-preview-meta [data-action="exportReport"]');
+    if (await exportButton.count()) {
+        await expect(exportButton).toBeVisible();
+        await exportButton.focus();
+        await expect(exportButton).toBeFocused();
+    }
+    if (name === 'report-preview') {
+        const downloadEvent = page.waitForEvent('download');
+        await exportButton.click();
+        const download = await downloadEvent;
+        expect(download.suggestedFilename()).toBe('Order details.csv');
+        const csv = fs.readFileSync(await download.path(),'utf8');
+        expect(csv).toContain('"ID","Category","Amount","Ordered at"');
+        expect(csv).toContain('"60","Clothing","6000","2026-11-14"');
+        expect(csv.trim().split('\n')).toHaveLength(61);
+        await expect(page.locator('.mb-result-meta')).not.toBeEmpty();
+    }
+    if (name === 'report-chart') {
+        await expect(page.locator('.mb-preview-body canvas')).toBeVisible();
+        const chart = await page.locator('.mb-preview-body').evaluate(node => ({height:node.getBoundingClientRect().height,padding:parseFloat(getComputedStyle(node).paddingInlineStart)}));
+        expect(chart.height).toBeGreaterThanOrEqual(300);
+        expect(chart.padding).toBeGreaterThanOrEqual(12);
+    }
+    if (name === 'notebook-step-previews') {
+        await expect(page.locator('.mb-step-preview')).toHaveCount(5);
+        for (const preview of await page.locator('.mb-step-preview').all()) {
+            await expect(preview.locator('header')).toBeVisible();
+            await expect(preview.locator('.mb-help')).toBeVisible();
+            expect(await preview.locator('tbody tr').count()).toBeGreaterThan(0);
+            expect(await preview.locator('tbody tr').count()).toBeLessThanOrEqual(10);
+        }
+        await page.locator('.mb-step-preview[data-step-key="0:data"] [data-action="closeNotebookPreview"]').click();
+        await expect(page.locator('.mb-step-preview')).toHaveCount(4);
     }
 }
 
@@ -199,7 +292,7 @@ for (const mode of ['light','dark']) for (const width of [1440,390]) {
             await test.step(name, async () => {
                 await show(page,name);
                 await expect(page.locator('#analytics-studio')).toHaveCSS('direction','rtl');
-                await expect(page.locator('.mb-load-error,.mb-error,.mb-toast.error')).toHaveCount(0);
+                await expect(page.locator('.mb-load-error,.mb-error,.fi-no-notification.fi-status-danger:visible')).toHaveCount(0);
                 await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
                     {message:name + ' must contain wide tables, identifiers and SQL inside the page'}).toBe(true);
 
@@ -215,10 +308,13 @@ for (const mode of ['light','dark']) for (const width of [1440,390]) {
                         sidebar:paint('.mb-schema-tables'),editor:paint('.mb-native-editor'),cards:paint('.mb-card'),
                     };
                 });
-                for (const key of ['toolbar','preview','sidebar','cards']) {
+                for (const key of ['toolbar','cards']) {
                     for (const background of surfaces[key]) expect(background,name + ' ' + key).toBe('rgb(233, 246, 239)');
                 }
                 for (const background of surfaces.editor) expect(background).toBe('rgb(234, 241, 255)');
+                for (const key of ['preview','sidebar']) {
+                    for (const background of surfaces[key]) expect(background,name + ' transparent ' + key).toBe('rgba(0, 0, 0, 0)');
+                }
 
                 // Native table cell rules belong to the shared panel even when loaded first.
                 await override.evaluate(node => node.textContent = '.dark body:not(:has(.fi-simple-layout)):not(:has(.glass-form)):not(:has([data-soar-auth-page])) .fi-ta-table tbody .fi-ta-cell .fi-ta-text-item-label, body:not(:has(.fi-simple-layout)):not(:has(.glass-form)):not(:has([data-soar-auth-page])) .fi-ta-table tbody .fi-ta-cell .fi-ta-text-item-label{color:rgb(10,120,80)!important}');
@@ -291,8 +387,15 @@ for (const mode of ['light','dark']) for (const width of [1440,390]) {
                     await page.locator('[data-action="resetFilters"]').click();
                     await expect(page.locator('[data-widget="orders"] .mb-native-table')).toBeVisible();
                 }
-                if (name === 'drill-report') await expect(page.locator('.mb-drill-breadcrumb [data-action="returnFromDrill"]')).toHaveClass(/fi-btn/);
-                if (name === 'dashboard-readonly') await page.screenshot({path:testInfo.outputPath(name + '.png'),fullPage:true});
+                if (name.startsWith('drill-')) await expect(page.locator('.mb-drill-breadcrumb [data-action="returnFromDrill"]')).toHaveClass(/fi-btn/);
+                if (name === 'drill-dashboard-view') {
+                    await expect(page.locator('.mb-question-header,.mb-preview-meta')).toHaveCount(0);
+                    await expect(page.locator('.mb-preview-body .mb-native-table .fi-pagination')).toBeVisible();
+                }
+                await assertResultSurfaces(page,name);
+                if (['database-schema','report-preview','sql-editor-preview','notebook-step-previews','dashboard-readonly','drill-dashboard-view'].includes(name)) {
+                    await page.screenshot({path:testInfo.outputPath(name + '.png'),fullPage:true});
+                }
             });
         }
         expect(unexpected).toEqual([]);

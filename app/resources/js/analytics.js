@@ -1,4 +1,6 @@
 import { e, icon, visualize } from "./analytics/ui";
+import { resultCsv } from './analytics/export-csv';
+import { rememberDateLabels } from './analytics/result-values';
 import { dashboardMethods } from './analytics/dashboards';
 import { reportMethods } from './analytics/reports';
 import { connectionMethods } from './analytics/connections';
@@ -28,6 +30,7 @@ class AnalyticsStudio {
         this.folder = null; this.charts = []; this.library = { connections: [], reports: [], dashboards: [], folders: [] };
         this.editing = false; this.dirty = false; this.results = new Map(); this.cardCache = new Map(); this.cardPromises = new Map(); this.epoch = 0; this.navigationEpoch = 0;
         this.visualizationColors = new Map();
+        rememberDateLabels(JSON.parse(root.dataset.initial || '{}').date_labels);
         this.initializeNativeNavigation();
         this.initializeNativeForms();
         this.root.addEventListener('analytics:themechange', () => this.refreshVisualizationTheme());
@@ -64,6 +67,8 @@ class AnalyticsStudio {
         const response = await fetch(this.api + '/' + path, { method, credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': this.token }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
         const result = await response.json().catch(() => ({ message: 'پاسخ سرور معتبر نیست.' }));
         if (!response.ok) { if ([401, 419].includes(response.status)) throw new Error('نشست شما تمام شده است؛ دوباره وارد شوید.'); throw new Error(result.errors ? Object.values(result.errors).flat().join(' • ') : result.message || 'عملیات ناموفق بود.'); }
+        rememberDateLabels(result.date_labels);
+        this.refreshDateFilterLabels?.();
         return result;
     }
     async dispatch(action, target) {
@@ -155,9 +160,7 @@ class AnalyticsStudio {
     async saveFolder() { const form = this.form(); await this.request('folders', 'POST', { name: form.get('name') }); this.closeModal(); await this.refreshLibrary(); this.render(); }
     deleteItem(target) { const { id, kind } = target.dataset; this.confirm('حذف مورد', 'این مورد حذف می‌شود. مواردی که در گزارش یا داشبورد استفاده شده‌اند قابل حذف نیستند.', async () => { await this.request(`${kind}/${id}`, 'DELETE'); await this.refreshLibrary(); this.render(); this.toast('حذف شد.'); }); }
     exportResult(result, name = 'report') {
-        const cell = value => { let text = String(value ?? ''); if (typeof value === 'string' && /^[=+\-@]/.test(text)) text = "'" + text; return '"' + text.replaceAll('"', '""') + '"'; };
-        const rows = [result.columns.map(column => cell(column.label)).join(','), ...result.rows.map(row => result.columns.map(column => cell(row[column.key])).join(','))];
-        const url = URL.createObjectURL(new Blob(['\uFEFF' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8;' })); const link = document.createElement('a'); link.href = url; link.download = name + '.csv'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); if (result.meta?.truncated) this.toast(`فایل شامل ${result.meta.limit} ردیف نمایش‌داده‌شده است.`);
+        const url = URL.createObjectURL(new Blob([resultCsv(result)], { type: 'text/csv;charset=utf-8;' })); const link = document.createElement('a'); link.href = url; link.download = name + '.csv'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); if (result.meta?.truncated) this.toast(`فایل شامل ${result.meta.limit} ردیف نمایش‌داده‌شده است.`);
     }
     draw(container, result, display, settings = {}, callback) {
         if (!container) return;

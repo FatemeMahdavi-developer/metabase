@@ -4,6 +4,7 @@ namespace App\Domain\Analytics\Filament;
 
 use App\Domain\Analytics\DashboardStore;
 use App\Domain\Analytics\FilterValueService;
+use App\Domain\Analytics\ReportDates;
 use App\Enums\AnalyticsDashboardRole;
 use App\Enums\AnalyticsDisplay;
 use App\Enums\AnalyticsFieldType;
@@ -32,6 +33,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Forms\Components\ViewField;
 use Filament\Forms\Get;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
@@ -88,7 +90,7 @@ class WorkbenchForms
             'join' => $this->join($context),
             'filter' => $this->filter($fields),
             'expression' => $this->expression($context),
-            'parameters' => [Repeater::make('parameters')->label(__('analytics.forms.fields.sql_variables'))->schema([TextInput::make('key')->label(__('analytics.forms.fields.variable'))->readOnly()->required(), Select::make('type')->label(__('analytics.forms.fields.type'))->options(array_intersect_key(AnalyticsFieldType::options(), array_flip(['text', 'number', 'date'])))->required(), TextInput::make('default')->label(__('analytics.forms.fields.default_value')), Toggle::make('required')->label(__('analytics.forms.fields.required_value'))])->addable(false)->deletable(false)->reorderable(false)->columns(2)],
+            'parameters' => [$this->parameters()],
             'sql' => [Textarea::make('sql')->label('SQL')->rows(18)->required()->maxLength(50000)->extraInputAttributes(['dir' => 'ltr', 'spellcheck' => 'false'])->helperText(__('analytics.forms.helpers.sql'))],
             'display' => [Radio::make('display')->label(__('analytics.forms.fields.display_type'))->options(AnalyticsDisplay::options())->descriptions(__('analytics.display_descriptions', [], 'fa'))->required()->in(array_column(AnalyticsDisplay::cases(), 'value'))->view('filament.forms.components.analytics-display-options')],
             'visualization' => $this->visualization($context),
@@ -154,7 +156,7 @@ class WorkbenchForms
             Select::make('operator')->label(__('analytics.forms.fields.condition'))->options(fn (Get $get) => $this->operators($type($get)))->required()->live(),
             Select::make('date_mode')->label(__('analytics.forms.fields.date_type'))->options(['specific' => __('analytics.forms.options.specific_date'), 'relative' => __('analytics.forms.options.relative_range')])->live()->visible(fn (Get $get) => $type($get) === 'date' && $range($get)),
             Select::make('date_part')->label(__('analytics.forms.fields.date_part'))->options(['day_of_week' => __('analytics.forms.options.day_of_week'), 'month' => __('analytics.forms.options.month'), 'quarter' => __('analytics.forms.options.quarter'), 'hour' => __('analytics.forms.options.hour')])->nullable()->live()->visible(fn (Get $get) => $type($get) === 'date' && $multiple($get)),
-            TextInput::make('value')->label(__('analytics.forms.fields.value'))->maxLength(4000)->visible(fn (Get $get) => ! $empty($get) && ! $range($get) && ($type($get) !== 'date' || $multiple($get)) && $type($get) !== 'boolean')->required(fn (Get $get) => $type($get) === 'date')->rules(fn (Get $get): array => $type($get) === 'date' && ! $get('date_part') ? [$this->dateListRule()] : [])->helperText(__('analytics.forms.helpers.multi_value')),
+            TextInput::make('value')->label(__('analytics.forms.fields.value'))->maxLength(4000)->visible(fn (Get $get) => ! $empty($get) && ! $range($get) && ($type($get) !== 'date' || $multiple($get)) && $type($get) !== 'boolean')->required(fn (Get $get) => $type($get) === 'date')->rules(fn (Get $get): array => $type($get) === 'date' && ! $get('date_part') ? [$this->dateListRule()] : [])->dehydrateStateUsing(fn ($state, Get $get) => $type($get) === 'date' && ! $get('date_part') ? $this->normalizeDateList($state) : $state)->helperText(fn (Get $get) => __($type($get) === 'date' && ! $get('date_part') ? 'analytics.forms.helpers.date_values' : 'analytics.forms.helpers.multi_value')),
             Select::make('boolean_value')->label(__('analytics.forms.fields.value'))->options(['true' => __('analytics.forms.options.yes'), 'false' => __('analytics.forms.options.no')])->visible(fn (Get $get) => $type($get) === 'boolean' && ! $empty($get)),
             $this->datePicker('date_value', __('analytics.forms.fields.date'))->required()->visible(fn (Get $get) => $type($get) === 'date' && ! $empty($get) && ! $range($get) && ! $multiple($get)),
             Grid::make(2)->schema([TextInput::make('from')->label(__('analytics.forms.fields.from'))->maxLength(500), TextInput::make('to')->label(__('analytics.forms.fields.to'))->maxLength(500)])->visible(fn (Get $get) => $range($get) && $type($get) !== 'date'),
@@ -199,9 +201,30 @@ class WorkbenchForms
         ];
     }
 
+    private function parameters(): Repeater
+    {
+        return Repeater::make('parameters')->label(__('analytics.forms.fields.sql_variables'))->schema([
+            TextInput::make('key')->label(__('analytics.forms.fields.variable'))->readOnly()->required(),
+            Select::make('type')->label(__('analytics.forms.fields.type'))
+                ->options(array_intersect_key(AnalyticsFieldType::options(), array_flip(['text', 'number', 'date'])))
+                ->required()->live()->afterStateUpdated(fn ($set) => $set('date_default', null)),
+            TextInput::make('default')->label(__('analytics.forms.fields.default_value'))
+                ->visible(fn (Get $get) => $get('type') !== 'date'),
+            $this->datePicker('date_default', __('analytics.forms.fields.default_value'))
+                ->afterStateHydrated(fn (DatePicker $component, Get $get) => $component->state($get('type') === 'date' ? ReportDates::normalize($get('default')) : null))
+                ->visible(fn (Get $get) => $get('type') === 'date'),
+            Toggle::make('required')->label(__('analytics.forms.fields.required_value')),
+        ])->addable(false)->deletable(false)->reorderable(false)->columns(2);
+    }
+
+    private function normalizeDateList(mixed $value): string
+    {
+        return implode(', ', array_map(ReportDates::normalize(...), explode(',', str_replace('،', ',', (string) $value))));
+    }
+
     private function datePicker(string $name, string $label): DatePicker
     {
-        return DatePicker::make($name)->label($label)->native(false)->format('Y-m-d')->displayFormat('Y-m-d')->closeOnDateSelection();
+        return DatePicker::make($name)->label($label)->jalali()->native(false)->format('Y-m-d')->displayFormat('Y/m/d')->closeOnDateSelection();
     }
 
     private function dateValueFields(?string $fixedType = null, ?string $fixedOperator = null): array
@@ -219,7 +242,7 @@ class WorkbenchForms
                     + ($type !== 'time_grain' ? ['null' => __('analytics.forms.options.null')] : [])
                     + ($type === 'text' ? ['empty' => __('analytics.forms.options.empty')] : []);
             })->live()->required(),
-            TextInput::make('value')->label(__('analytics.forms.fields.comma_values'))->maxLength(50000)->required(fn (Get $get) => $isDate($get))->rules(fn (Get $get): array => $isDate($get) ? [$this->dateListRule()] : [])->visible(fn (Get $get) => $get('value_mode') === 'specific' && (! $isDate($get) || $isDateList($get))),
+            TextInput::make('value')->label(__('analytics.forms.fields.comma_values'))->maxLength(50000)->required(fn (Get $get) => $isDate($get))->rules(fn (Get $get): array => $isDate($get) ? [$this->dateListRule()] : [])->dehydrateStateUsing(fn ($state, Get $get) => $isDate($get) ? $this->normalizeDateList($state) : $state)->helperText(fn (Get $get) => $isDate($get) ? __('analytics.forms.helpers.date_values') : null)->visible(fn (Get $get) => $get('value_mode') === 'specific' && (! $isDate($get) || $isDateList($get))),
             $this->datePicker('date_value', __('analytics.forms.fields.date'))->required()->visible(fn (Get $get) => $get('value_mode') === 'specific' && $isDate($get) && ! $isDateList($get)),
             Grid::make(2)->schema([TextInput::make('from')->label(__('analytics.forms.fields.from'))->required(), TextInput::make('to')->label(__('analytics.forms.fields.to'))->required()])->visible(fn (Get $get) => $get('value_mode') === 'range' && ! $isDate($get)),
             Grid::make(2)->schema([$this->datePicker('date_from', __('analytics.forms.fields.from'))->required(), $this->datePicker('date_to', __('analytics.forms.fields.to'))->required()->afterOrEqual('date_from')])->visible(fn (Get $get) => $get('value_mode') === 'range' && $isDate($get)),
@@ -234,13 +257,13 @@ class WorkbenchForms
     private function dateListRule(): \Closure
     {
         return static function (string $attribute, mixed $value, \Closure $fail): void {
-            $dates = array_map('trim', explode(',', (string) $value));
-            $validator = \Illuminate\Support\Facades\Validator::make(['dates' => $dates], [
+            $dates = array_map(ReportDates::normalize(...), explode(',', str_replace('،', ',', (string) $value)));
+            $validator = Validator::make(['dates' => $dates], [
                 'dates' => ['required', 'array', 'min:1'],
                 'dates.*' => ['required', 'date_format:Y-m-d'],
             ]);
             if ($validator->fails()) {
-                $fail(__('validation.date_format', ['attribute' => __('analytics.forms.fields.date'), 'format' => 'Y-m-d']));
+                $fail(__('validation.date_format', ['attribute' => __('analytics.forms.fields.date'), 'format' => 'Y/m/d']));
             }
         };
     }

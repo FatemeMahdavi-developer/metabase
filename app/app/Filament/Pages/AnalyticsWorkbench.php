@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use App\Domain\Analytics\Filament\WorkbenchForms;
+use App\Domain\Analytics\ReportDates;
 use App\Filament\Resources\AnalyticsConnectionResource;
 use App\Filament\Resources\AnalyticsDashboardResource;
 use App\Filament\Resources\AnalyticsReportResource;
@@ -71,14 +72,14 @@ abstract class AnalyticsWorkbench extends Page
         abort_unless(Filament::auth()->check(), 403);
         $data = $this->workbenchForm->getState();
         $this->workbenchError = '';
-        $this->dispatch('analytics-form-submitted', requestId: $this->workbenchRequest, data: $data, command: 'submit');
+        $this->dispatch('analytics-form-submitted', requestId: $this->workbenchRequest, data: $data, dateLabels: ReportDates::labels($data), command: 'submit');
     }
 
     public function workbenchCommand(string $command): void
     {
         $allowed = ['tab' => ['delete', 'copy'], 'card' => ['visualization', 'click'], 'dashboard_filter' => ['delete'], 'filter_value' => ['clear'], 'click' => ['scope'], 'dashboard_picker' => ['create']];
         abort_unless(in_array($command, $allowed[$this->workbenchKind] ?? [], true), 422);
-        $this->dispatch('analytics-form-submitted', requestId: $this->workbenchRequest, data: $this->workbenchData ?? [], command: $command);
+        $this->dispatch('analytics-form-submitted', requestId: $this->workbenchRequest, data: $this->workbenchData ?? [], dateLabels: ReportDates::labels($this->workbenchData ?? []), command: $command);
     }
 
     public function workbenchFailed(string $requestId, string $message): void
@@ -112,7 +113,13 @@ abstract class AnalyticsWorkbench extends Page
 
     public function getAnalyticsInitial(): array
     {
-        return request()->only(['mode', 'connection', 'table', 'add_report', 'edit', 'intent', 'filters']);
+        $initial = request()->only(['mode', 'connection', 'table', 'add_report', 'edit', 'intent', 'filters']);
+        $filters = $initial['filters'] ?? [];
+        if (is_string($filters)) {
+            $filters = json_decode($filters, true) ?? [];
+        }
+
+        return [...$initial, 'date_labels' => ReportDates::labels($filters)];
     }
 
     protected function getViewData(): array
@@ -123,9 +130,11 @@ abstract class AnalyticsWorkbench extends Page
             'analyticsReadOnly' => $this->analyticsReadOnly,
             'analyticsRoutes' => $this->getAnalyticsRoutes(),
             'analyticsInitial' => $this->getAnalyticsInitial(),
-            'analyticsFormComponents' => collect(['textarea', 'select', 'color-picker', 'date-time-picker'])->mapWithKeys(fn ($name) => [
+            'analyticsFormComponents' => collect(['textarea', 'select', 'color-picker'])->mapWithKeys(fn ($name) => [
                 Str::camel($name).'FormComponent' => FilamentAsset::getAlpineComponentSrc($name, 'filament/forms'),
-            ])->all(),
+            ])->all() + [
+                'jalaliDateTimePickerFormComponent' => FilamentAsset::getAlpineComponentSrc('jalali-datetime-picker', 'ariaieboy/jalali'),
+            ],
         ];
     }
 }

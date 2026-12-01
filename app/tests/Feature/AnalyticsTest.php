@@ -125,14 +125,23 @@ class AnalyticsTest extends TestCase
         $this->putJson($route, ['table' => 'orders', 'label' => 'سفارش‌ها', 'description' => 'فروشگاه'])->assertOk();
         $connection = app(ConnectionManager::class)->sync($this->connection->refresh());
         $table = collect($connection->catalog)->firstWhere('key', 'orders');
-        $this->assertSame('سفارش‌ها', $table['label']);
+        $this->assertSame('orders', $table['label']);
+        $this->assertSame('orders', $table['original_name']);
+        $this->assertSame(['original' => 'orders', 'fa' => 'سفارش‌ها', 'en' => 'orders'], $table['display_names']);
+        $this->assertSame('فروشگاه', $table['description']);
         $field = collect($table['fields'])->firstWhere('key', 'status');
-        $this->assertSame('وضعیت', $field['label']);
+        $this->assertSame('status', $field['label']);
+        $this->assertSame('status', $field['original_name']);
+        $this->assertSame(['original' => 'status', 'fa' => 'وضعیت', 'en' => 'status'], $field['display_names']);
+        $this->assertSame('وضعیت سفارش', $field['description']);
+        $this->assertTrue($field['hidden']);
         $this->assertSame('category', $field['semantic_type']);
         $this->assertSame('text', $field['type']);
         $response = $this->postJson('/analytics/api/reports/preview', ['query_definition' => $this->query(['mode' => 'rows'])])->assertOk();
         $this->assertNotContains('status', array_column($response->json('columns'), 'key'));
-        $this->postJson('/analytics/api/reports/preview', ['query_definition' => $this->query(['mode' => 'rows', 'columns' => ['status']])])->assertOk()->assertJsonPath('columns.0.label', 'وضعیت');
+        $this->postJson('/analytics/api/reports/preview', ['query_definition' => $this->query(['mode' => 'rows', 'columns' => ['status']])])->assertOk()
+            ->assertJsonPath('columns.0.key', 'status')->assertJsonPath('columns.0.label', 'status')
+            ->assertJsonPath('columns.0.display_names.fa', 'وضعیت')->assertJsonPath('columns.0.source_field', 'status');
         $this->putJson($route, ['table' => 'orders', 'field' => 'invalid', 'label' => 'Unknown'])->assertUnprocessable();
         $this->actingAs(User::factory()->create())->putJson($route, ['table' => 'orders', 'label' => 'Forbidden'])->assertForbidden();
     }
@@ -158,6 +167,11 @@ class AnalyticsTest extends TestCase
 
     public function test_joining_and_summarizing_an_aggregate_stage_uses_only_previous_output_and_catalog_tables(): void
     {
+        $this->connection->update(['metadata' => ['customers' => [
+            'labels' => ['fa' => 'مشتریان', 'en' => 'Customers'],
+            'fields' => ['city' => ['labels' => ['fa' => 'شهر', 'en' => 'City']]],
+        ]]]);
+        app(ConnectionManager::class)->sync($this->connection);
         $stage = ['mode' => 'rows', 'metrics' => [], 'dimensions' => [], 'filters' => [['field' => 'customer.city', 'operator' => 'eq', 'value' => 'Shiraz']], 'sort' => [], 'limit' => 100,
             'joins' => [['source' => 'customers', 'alias' => 'customer', 'type' => 'inner', 'conditions' => [['left' => 'customer_id', 'operator' => 'eq', 'right' => 'id']]]],
             'columns' => ['customer_id', 'sales', 'customer.city', 'net'], 'expressions' => [['key' => 'net', 'label' => 'Net sales', 'expression' => '[sales] * 0.9']]];
@@ -167,7 +181,12 @@ class AnalyticsTest extends TestCase
         $this->assertSame('Shiraz', $response->json('rows')[0]['customer.city']);
         $response->assertJsonPath('rows.0.net', 630)->assertJsonPath('query_definition.stages.0.expressions.0.type', 'number');
         $this->assertStringContainsString('INNER JOIN "customers"', $response->json('sql'));
-        $this->assertSame('Customers → City', $response->json('query_definition.stages')[0]['field_labels']['customer.city']);
+        $this->assertSame('customers → city', $response->json('query_definition.stages')[0]['field_labels']['customer.city']);
+        $joined = collect($response->json('columns'))->firstWhere('key', 'customer.city');
+        $this->assertSame('customers → city', $joined['label']);
+        $this->assertSame(['original' => 'customer.city', 'fa' => 'مشتریان → شهر', 'en' => 'Customers → City'], $joined['display_names']);
+        $this->assertSame('customers', $joined['source_table']);
+        $this->assertSame('city', $joined['source_field']);
         $query['stages'][] = ['mode' => 'aggregate', 'metrics' => [['key' => 'average', 'function' => 'avg', 'field' => 'net']], 'dimensions' => [], 'filters' => [], 'sort' => [], 'limit' => 100];
         $this->postJson('/analytics/api/reports/preview', ['query_definition' => $query])->assertOk()->assertJsonPath('rows.0.average', 630);
         $invalid = $query;

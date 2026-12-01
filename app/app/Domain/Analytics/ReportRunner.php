@@ -3,6 +3,8 @@
 namespace App\Domain\Analytics;
 
 use App\Domain\Analytics\Drivers\ConnectionManager;
+use App\Domain\Analytics\Drivers\DatabaseDriver;
+use App\Domain\Analytics\Drivers\ProvidesResultColumns;
 use App\Models\AnalyticsConnection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Validator;
@@ -71,11 +73,15 @@ class ReportRunner
             if (count($declared) !== count(array_unique($declared)) || array_diff($matches[1], $declared)) {
                 $this->invalid('parameters', 'برای تمام متغیرهای SQL نوع و مقدار پیش‌فرض تعریف کنید.');
             }
-            foreach ($data['parameters'] as $parameter) {
+            foreach ($data['parameters'] as &$parameter) {
                 if (isset($parameter['default']) && $parameter['default'] !== '') {
+                    if ($parameter['type'] === 'date') {
+                        $parameter['default'] = ReportDates::normalize($parameter['default']);
+                    }
                     $this->typed($parameter['default'], $parameter['type']);
                 }
             }
+            unset($parameter);
 
             return $data;
         }
@@ -354,6 +360,9 @@ class ReportRunner
             $sql = preg_replace_callback('/\{\{([a-z][a-z0-9_]*)\}\}/', function ($match) use ($parameters, $values, &$bindings, $bindingPrefix, $connection) {
                 $parameter = $parameters[$match[1]];
                 $value = $values[$match[1]] ?? $parameter['default'] ?? null;
+                if ($parameter['type'] === 'date') {
+                    $value = ReportDates::normalize($value);
+                }
                 $this->typed($value, $parameter['type']);
                 if ($parameter['type'] === 'number') {
                     $value = is_numeric($value) ? $value + 0 : $value;
@@ -403,13 +412,23 @@ class ReportRunner
             }
         }
         $conditions = [];
+        $calendarBinding = null;
+        $bindCalendar = function (string $value) use (&$bindings, &$calendarBinding, $bindingPrefix): string {
+            if ($calendarBinding === null) {
+                $key = $bindingPrefix.'calendar'.count($bindings);
+                $bindings[$key] = $value;
+                $calendarBinding = ':'.$key;
+            }
+
+            return $calendarBinding;
+        };
         foreach ([...$data['filters'], ...$baseFilters] as $filter) {
             $this->field($fields, $filter['field']);
             $filter = $this->validatedFilter($filter, $fields[$filter['field']]['type']);
             $field = $fields[$filter['field']]['sql'];
             // Date filters include the entire day even when the source stores timestamps.
             if (! empty($filter['date_part'])) {
-                $field = $this->datePartExpression($field, $filter['date_part'], $connection->driver);
+                $field = $this->datePartExpression($field, $filter['date_part'], $connection->driver, $bindCalendar);
             } elseif ($fields[$filter['field']]['type'] === 'date') {
                 $field = match ($connection->driver) {
                     'sqlite' => "date($field)", 'pgsql' => "CAST($field AS date)", 'clickhouse' => "toDate($field)",
@@ -441,10 +460,21 @@ class ReportRunner
         if ($groups) {
             $sql .= ' GROUP BY '.implode(', ', $groups);
         }
+        $columnTypes = array_column($columns, 'type', 'key');
         if (! $details && $data['sort']) {
-            $sql .= ' ORDER BY '.implode(', ', array_map(fn ($sort) => ($data['mode'] === 'rows' ? $fields[$sort['key']]['sql'] : $quote($sort['key'])).' '.strtoupper($sort['direction']), $data['sort']));
+            $sql .= ' ORDER BY '.implode(', ', array_map(function ($sort) use ($data, $fields, $quote, $columnTypes, $connection) {
+                $field = $data['mode'] === 'rows' ? $fields[$sort['key']]['sql'] : $quote($sort['key']);
+                $type = $data['mode'] === 'rows' ? $fields[$sort['key']]['type'] : $columnTypes[$sort['key']];
+                if ($connection->driver === 'sqlite' && $type === 'date') {
+                    $field = 'julianday('.$field.')';
+                }
+
+                return $field.' '.strtoupper($sort['direction']);
+            }, $data['sort']));
         } elseif ($groups) {
-            $sql .= ' ORDER BY '.$quote($data['dimensions'][0]['field']);
+            $key = $data['dimensions'][0]['field'];
+            $field = $quote($key);
+            $sql .= ' ORDER BY '.($connection->driver === 'sqlite' && $columnTypes[$key] === 'date' ? 'julianday('.$field.')' : $field);
         }
         $sql .= ' LIMIT '.$this->fetchLimit($data, $details);
 
@@ -505,7 +535,15 @@ class ReportRunner
         $columnKeys = array_column($columns, 'key');
         $sort = array_filter($terminal['sort'], fn ($item) => in_array($item['key'], $columnKeys, true));
         if ($sort) {
-            $sql .= ' ORDER BY '.implode(', ', array_map(fn ($item) => $rawAlias.'.'.$quote($item['key']).' '.strtoupper($item['direction']), $sort));
+            $columnTypes = array_column($columns, 'type', 'key');
+            $sql .= ' ORDER BY '.implode(', ', array_map(function ($item) use ($rawAlias, $quote, $columnTypes, $connection) {
+                $field = $rawAlias.'.'.$quote($item['key']);
+                if ($connection->driver === 'sqlite' && $columnTypes[$item['key']] === 'date') {
+                    $field = 'julianday('.$field.')';
+                }
+
+                return $field.' '.strtoupper($item['direction']);
+            }, $sort));
         }
         $sql .= isset($limit[1]) ? ' LIMIT '.$limit[1] : '';
 
@@ -522,26 +560,24 @@ class ReportRunner
         $finalStage = ! $details && ! empty($data['stages']) ? $data['stages'][array_key_last($data['stages'])] : $data;
         $limit = $this->resultLimit($finalStage, $details);
         $queryLimit = $details ? null : $this->queryLimit($finalStage);
-        $key = 'analytics:'.hash('sha256', json_encode([$connection->id, $connection->updated_at, $connection->configuration, $ownerId, $compiled, $details, $limit, $queryLimit]));
+        $key = 'analytics:'.hash('sha256', json_encode(['jalali-dates-v2', $connection->id, $connection->updated_at, $connection->configuration, $ownerId, $compiled, $details, $limit, $queryLimit]));
         if (! $refresh && ($result = Cache::get($key))) {
             $result['meta']['cached'] = true;
-            $result['meta']['result_signature'] = hash('sha256', json_encode([$result['columns'], $result['rows']]));
 
-            return $result;
+            return ReportDates::decorate($result);
         }
         $start = microtime(true);
         try {
-            $rows = $this->connections->driver($connection)->select($compiled['sql'], $compiled['bindings']);
+            $driver = $this->connections->driver($connection);
+            $rows = $driver->select($compiled['sql'], $compiled['bindings']);
         } catch (ValidationException $exception) {
             throw $exception;
         } catch (\Throwable) {
             $this->invalid('query', 'اجرای Query ناموفق بود؛ نوع فیلدها، ساختار جدول و مقادیر پارامترها را بررسی کنید.');
         }
         $columns = $compiled['columns'];
-        if (! $columns && $rows) {
-            foreach ($rows[0] as $name => $value) {
-                $columns[] = MetadataLabels::alias(['key' => $name, 'label' => $name, 'type' => is_bool($value) ? 'boolean' : (is_numeric($value) ? 'number' : 'text')]);
-            }
+        if (! $columns) {
+            $columns = $this->inferResultColumns($driver, $rows);
         }
         $truncated = count($rows) > $limit;
         $rows = array_slice($rows, 0, $limit);
@@ -552,10 +588,25 @@ class ReportRunner
                 }
             }
         }
-        $result = ['columns' => $columns, 'rows' => $rows, 'meta' => ['cached' => false, 'row_count' => count($rows), 'limit' => $limit, 'query_limit' => $queryLimit, 'preview_limit' => $this->previewLimit($finalStage, $details), 'truncated' => $truncated, 'duration_ms' => round((microtime(true) - $start) * 1000), 'result_signature' => hash('sha256', json_encode([$columns, $rows]))], 'sql' => $compiled['sql']];
+        $result = ['columns' => $columns, 'rows' => $rows, 'meta' => ['cached' => false, 'row_count' => count($rows), 'limit' => $limit, 'query_limit' => $queryLimit, 'preview_limit' => $this->previewLimit($finalStage, $details), 'truncated' => $truncated, 'duration_ms' => round((microtime(true) - $start) * 1000)], 'sql' => $compiled['sql']];
         Cache::put($key, $result, (int) config('analytics.cache_seconds', 30));
 
-        return $result;
+        return ReportDates::decorate($result);
+    }
+
+    /** Native SQL needs database result types, including columns whose first value is null. */
+    public function inferResultColumns(DatabaseDriver $driver, array $rows): array
+    {
+        if ($driver instanceof ProvidesResultColumns && ($columns = $driver->resultColumns())) {
+            return array_map(fn (array $column) => MetadataLabels::alias($column), $columns);
+        }
+
+        $columns = [];
+        foreach ($rows[0] ?? [] as $name => $value) {
+            $columns[] = MetadataLabels::alias(['key' => $name, 'label' => $name, 'type' => is_bool($value) ? 'boolean' : (is_numeric($value) ? 'number' : 'text')]);
+        }
+
+        return $columns;
     }
 
     private function queryLimit(array $data): ?int
@@ -633,6 +684,9 @@ class ReportRunner
             $this->invalid('value', 'مقدار یا بازهٔ فیلتر معتبر نیست.');
         }
         foreach ($values as &$item) {
+            if ($type === 'date') {
+                $item = ReportDates::normalize($item);
+            }
             $this->typed($item, $type);
             if ($type === 'number') {
                 $item += 0;
@@ -648,17 +702,23 @@ class ReportRunner
         return ['field' => $filter['field'], 'operator' => $operator, 'value' => in_array($operator, ['between', 'not_between', 'in', 'not_in']) ? array_values($values) : $values[0], ...array_fill_keys(in_array($operator, ['contains', 'not_contains', 'starts_with', 'ends_with']) ? ['case_sensitive'] : [], (bool) ($filter['case_sensitive'] ?? false))];
     }
 
-    public function datePartExpression(string $field, string $part, string $driver): string
+    public function datePartExpression(string $field, string $part, string $driver, ?callable $bind = null): string
     {
+        if (in_array($part, ['month', 'quarter'], true)) {
+            $month = ReportDates::monthExpression($field, $driver, $bind);
+
+            return $part === 'month' ? $month : '(CAST((('.$month.') - 1) / 3 AS INTEGER) + 1)';
+        }
+
         return match ($driver) {
             'sqlite' => match ($part) {
-                'day_of_week' => "((CAST(strftime('%w', $field) AS INTEGER) + 6) % 7 + 1)", 'month' => "CAST(strftime('%m', $field) AS INTEGER)",
-                'quarter' => "((CAST(strftime('%m', $field) AS INTEGER) + 2) / 3)", 'hour' => "CAST(strftime('%H', $field) AS INTEGER)",
+                'day_of_week' => "((CAST(strftime('%w', $field) AS INTEGER) + 1) % 7 + 1)",
+                'hour' => "CAST(strftime('%H', $field) AS INTEGER)",
             },
-            'pgsql' => 'EXTRACT('.['day_of_week' => 'ISODOW', 'month' => 'MONTH', 'quarter' => 'QUARTER', 'hour' => 'HOUR'][$part].' FROM '.$field.')',
+            'pgsql' => $part === 'day_of_week' ? "((CAST(EXTRACT(ISODOW FROM $field) AS INTEGER) + 1) % 7 + 1)" : "EXTRACT(HOUR FROM $field)",
             'clickhouse' => match ($part) {
-                'day_of_week' => "toDayOfWeek(toDate($field))", 'month' => "toMonth(toDate($field))",
-                'quarter' => "toQuarter(toDate($field))", 'hour' => "toHour(toDateTime($field))",
+                'day_of_week' => "((toDayOfWeek(toDate($field)) + 1) % 7 + 1)",
+                'hour' => "toHour(toDateTime($field))",
             },
         };
     }

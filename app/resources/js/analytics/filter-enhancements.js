@@ -1,4 +1,5 @@
 import { e, copy, icon, iconButton, entries, grains } from "./ui";
+import { dateValueText } from './result-values';
 
 const empty = value => value === null || value === undefined || value === '' || Array.isArray(value) && !value.length;
 const isNull = value => value && !Array.isArray(value) && value.kind === 'null';
@@ -6,8 +7,8 @@ const isEmptyChoice = value => value && !Array.isArray(value) && value.kind === 
 const special = value => isNull(value) || isEmptyChoice(value);
 const units = { day: 'روز', week: 'هفته', month: 'ماه', quarter: 'فصل', year: 'سال' };
 
-const weekdays = ['دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه', 'یکشنبه'];
-const months = ['ژانویه', 'فوریه', 'مارس', 'آوریل', 'مه', 'ژوئن', 'ژوئیه', 'اوت', 'سپتامبر', 'اکتبر', 'نوامبر', 'دسامبر'];
+const weekdays = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
+const months = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
 
 const labelOf = value => isNull(value) ? 'خالی (NULL)' : isEmptyChoice(value) ? 'خالی یا متن تهی' : typeof value === 'boolean' ? value ? 'بله' : 'خیر' : String(value);
 
@@ -19,9 +20,18 @@ export const filterEnhancements = {
         if (value?.kind === 'presence') return value.empty ? 'فقط مقادیر خالی' : 'به‌جز مقادیر خالی';
         if (value?.kind === 'date_parts') return `${value.exclude === false ? 'فقط ' : 'به‌جز '}${value.values.map(item => value.part === 'day_of_week' ? weekdays[item - 1] : value.part === 'month' ? months[item - 1] : value.part === 'quarter' ? 'فصل ' + item : `${item}:00`).join('، ')}`;
         if (value?.kind === 'relative_date') return `${value.exclude ? 'به‌جز ' : ''}${value.direction === 'current' ? 'این ' + units[value.unit] : value.amount + ' ' + units[value.unit] + (value.direction === 'past' ? ' گذشته' : ' آینده')}${value.direction !== 'current' && value.include_current ? ' و این ' + units[value.unit] : ''}`;
-        if (value?.kind === 'date_range') return `${value.exclude ? 'به‌جز ' : ''}${value.from} تا ${value.to}`;
+        if (value?.kind === 'date_range') return `${value.exclude ? 'به‌جز ' : ''}${dateValueText(value.from)} تا ${dateValueText(value.to)}`;
         if (filter.type === 'time_grain') return grains[value] || value;
-        return Array.isArray(value) ? value.map(labelOf).join(['between', 'not_between'].includes(filter.bindings[0]?.operator) ? ' تا ' : '، ') : labelOf(value);
+        const label = filter.type === 'date' ? dateValueText : labelOf;
+        return Array.isArray(value) ? value.map(label).join(['between', 'not_between'].includes(filter.bindings[0]?.operator) ? ' تا ' : '، ') : label(value);
+    },
+    refreshDateFilterLabels() {
+        if (this.view !== 'dashboard' || !this.dashboard) return;
+        const filters = new Map(this.dashboard.filters.filter(filter => filter.type === 'date').map(filter => [filter.key, filter]));
+        for (const control of this.root.querySelectorAll('.mb-filter-trigger[data-key]')) {
+            const filter = filters.get(control.dataset.key);
+            if (filter) control.querySelector('span').textContent = this.filterValueLabel(filter, this.filterValues[filter.key]);
+        }
     },
     filterHtml(filter) {
         const value = this.filterValues[filter.key]; const disabled = filter.settings.parent_key && empty(this.filterValues[filter.settings.parent_key]); const pending = JSON.stringify(value) !== JSON.stringify(this.appliedValues[filter.key]);

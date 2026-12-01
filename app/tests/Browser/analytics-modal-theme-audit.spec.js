@@ -113,7 +113,7 @@ test('all real analytics modal forms and generic paths use shared panel footer s
         const endpoint=new URL(route.request().url()).pathname;
         if(endpoint.startsWith('/analytics/api/')){
             if(endpoint.endsWith('/library'))return route.fulfill({json:{connections:[],reports:[],dashboards:[],folders:[]}});
-            if(endpoint.endsWith('/revisions'))return route.fulfill({json:[{id:1,version:1,created_at:'2026-11-15'},{id:2,version:2,created_at:'2026-11-16'}]});
+            if(endpoint.endsWith('/revisions'))return route.fulfill({json:[{id:1,version:1,created_at:'2026-11-15T00:00:00.000000Z',created_at_display:'1405/08/24 00:00'},{id:2,version:2,created_at:'2026-11-16T00:00:00.000000Z',created_at_display:'1405/08/25 00:00'}]});
             if(endpoint.endsWith('/widgets/orders/query'))return route.fulfill({json:{columns:[{key:'id',label:'شناسه',type:'number',primary:true},{key:'name',label:'نام',type:'text'}],rows:[{id:1,name:'کتاب'},{id:2,name:'پوشاک'}],meta:{},sql:'SELECT * FROM orders'}});
             if(endpoint.endsWith('/interactions/options'))return route.fulfill({json:{context:{column_key:'id',row_index:0,kind:'cell',value:1},actions:[{id:'related:orders',label:'سفارش‌های مرتبط'}]}});
             throw new Error('Unexpected fixture API: '+endpoint);
@@ -383,4 +383,144 @@ test('page form styles leave outer Action modal hosts neutral and preserve share
     }
     expect(errors).toEqual([]);
     await testInfo.attach('real-modal-page-form-guard', { body: JSON.stringify(metrics, null, 2), contentType: 'application/json' });
+});
+
+test('color picker labels share the panel floating layout for primary and repeater colors', async ({ page }, testInfo) => {
+    test.setTimeout(240000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const html = '<!doctype html><html lang="fa" dir="rtl" class="fi"><head><meta charset="utf-8">' + fixtures.livewireStyles + '<script>window.livewireScriptConfig={uri:"/livewire/update",csrf:"fixture",nonce:"",progressBar:true};</script></head><body class="fi-body"><main class="fi-main"><section class="fi-page"><div id="analytics-studio"><div id="modal-audit-native-host"></div></div></section></main></body></html>';
+    await page.route('http://color-label-fixture.test/**', route => {
+        if (route.request().method() === 'POST') return route.fulfill({ json: acknowledge(route.request().postDataJSON()) });
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+    });
+    await page.goto('http://color-label-fixture.test/');
+    await page.addStyleTag({ content: styles + '\n' + fixtures.palette + '\n' + panelFontCss() });
+    await awaitPanelFonts(page);
+    await page.addScriptTag({ content: support });
+    await page.addScriptTag({ content: script });
+    await expect.poll(() => page.evaluate(() => window.modalAuditReady)).toBe(true);
+
+    for (const mode of ['light', 'dark']) for (const width of [1440, 390]) {
+        await test.step(mode + ' ' + width, async () => {
+            await page.setViewportSize({ width, height: 1050 });
+            await page.locator('html').evaluate((node, dark) => node.classList.toggle('dark', dark), mode === 'dark');
+            await mountNative(page, 'visualization');
+            await modalEvent(page, 'open-modal', 'analytics-audit-visualization');
+            const modal = page.locator('[data-modal-audit-case="visualization"] .fi-modal-window');
+            await expect(modal).toBeVisible();
+            await modal.locator('.fi-tabs-item').filter({ hasText: /^\s*نمایش\s*$/ }).click();
+            const primary = modal.locator('[id="workbenchData.color"]');
+            const nested = modal.locator('.fi-fo-repeater .fi-fo-color-picker input.fi-input').first();
+            for (const input of [primary, nested]) {
+                const wrapper = input.locator('xpath=ancestor::*[@data-field-wrapper][1]');
+                await expect(input).toHaveValue('#ff8000');
+                await expect(wrapper).toHaveClass(/soar-floating-field/);
+                await expect(wrapper).toHaveClass(/soar-floating-has-value/);
+                const assertPosition = async active => {
+                    await expect.poll(() => wrapper.evaluate((node, active) => {
+                        const label = node.querySelector('.fi-fo-field-wrp-label').getBoundingClientRect();
+                        const control = node.querySelector('.fi-fo-color-picker').getBoundingClientRect();
+                        return Math.abs(label.top + label.height / 2 - control.top - (active ? 0 : control.height / 2));
+                    }, active)).toBeLessThan(2);
+                };
+                await assertPosition(true);
+                await input.fill('');
+                await assertPosition(true);
+                await input.blur();
+                await expect(wrapper).not.toHaveClass(/soar-floating-has-value/);
+                await assertPosition(false);
+                await input.focus();
+                await assertPosition(true);
+                await input.fill('#3a4de9');
+                await input.blur();
+                await expect(wrapper).toHaveClass(/soar-floating-has-value/);
+                await assertPosition(true);
+                await expect(input).toHaveValue('#3a4de9');
+                await expect(wrapper.locator('.fi-fo-color-picker-preview')).toHaveCSS('background-color', 'rgb(58, 77, 233)');
+            }
+            await primary.scrollIntoViewIfNeeded();
+            await page.screenshot({ path: testInfo.outputPath('color-labels-' + mode + '-' + width + '.png') });
+            await modalEvent(page, 'close-modal', 'analytics-audit-visualization');
+            await expect(modal).toBeHidden();
+        });
+    }
+    expect(errors).toEqual([]);
+});
+test('visualization modal tab surfaces follow dark theme without changing approved light surfaces', async ({ page }, testInfo) => {
+    test.setTimeout(240000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const html = '<!doctype html><html lang="fa" dir="rtl" class="fi"><head><meta charset="utf-8">' + fixtures.livewireStyles + '<script>window.livewireScriptConfig={uri:"/livewire/update",csrf:"fixture",nonce:"",progressBar:true};</script></head><body class="fi-body"><main class="fi-main"><section class="fi-page"><nav class="fi-tabs" data-page-tabs-probe>Page tabs</nav><div id="analytics-studio"><div id="modal-audit-native-host"></div></div></section></main></body></html>';
+    await page.route('http://modal-tab-surface-fixture.test/**', route => {
+        if (route.request().method() === 'POST') return route.fulfill({ json: acknowledge(route.request().postDataJSON()) });
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+    });
+    await page.goto('http://modal-tab-surface-fixture.test/');
+    await page.addStyleTag({ content: styles + '\n' + fixtures.palette + '\n' + panelFontCss() });
+    await awaitPanelFonts(page);
+    await page.addScriptTag({ content: support });
+    await page.addScriptTag({ content: script });
+    await expect.poll(() => page.evaluate(() => window.modalAuditReady)).toBe(true);
+    await page.evaluate(() => {
+        const found = [];
+        const visit = rules => [...rules].forEach(rule => {
+            if (rule.cssRules) visit(rule.cssRules);
+            if (rule.selectorText && ['.fi-fo-tabs', '.fi-contained', '.soar-form-modal', '.fi-modal-window'].every(token => rule.selectorText.includes(token))
+                && rule.style.getPropertyValue('background').includes('--cm-bg')) found.push(rule);
+        });
+        [...document.styleSheets].forEach(sheet => visit(sheet.cssRules));
+        if (found.length !== 1) throw new Error('Expected one shared dark modal tabs rule, found ' + found.length);
+        window.modalTabSurfaceOverride = { rule: found[0], value: found[0].style.getPropertyValue('background'), priority: found[0].style.getPropertyPriority('background') };
+    });
+    const toggleOverride = enabled => page.evaluate(enabled => {
+        const { rule, value, priority } = window.modalTabSurfaceOverride;
+        if (enabled) rule.style.setProperty('background', value, priority);
+        else rule.style.removeProperty('background');
+    }, enabled);
+    const paint = modal => modal.evaluate(root => {
+        const pick = node => {
+            if (!node) return null;
+            const style = getComputedStyle(node);
+            return Object.fromEntries(['backgroundColor', 'color', 'borderColor', 'borderRadius', 'boxShadow', 'height', 'padding'].map(key => [key, style[key]]));
+        };
+        return { window: pick(root), container: pick(root.querySelector('.fi-fo-tabs.fi-contained')),
+            navigation: pick(root.querySelector('.fi-fo-tabs > nav.fi-tabs')), active: pick(root.querySelector('.fi-tabs-item.fi-active')),
+            repeater: pick(root.querySelector('.fi-fo-repeater-item')), pageTabs: pick(document.querySelector('[data-page-tabs-probe]')) };
+    });
+    for (const mode of ['light', 'dark']) for (const width of [1440, 390]) {
+        await test.step(mode + ' ' + width, async () => {
+            await page.setViewportSize({ width, height: 1050 });
+            await page.locator('html').evaluate((node, dark) => node.classList.toggle('dark', dark), mode === 'dark');
+            await mountNative(page, 'visualization');
+            await modalEvent(page, 'open-modal', 'analytics-audit-visualization');
+            const modal = page.locator('[data-modal-audit-case="visualization"] .fi-modal-window');
+            await expect(modal).toBeVisible();
+            for (const tab of await modal.locator('.fi-tabs-item').all()) {
+                await tab.click();
+                await expect(tab).toHaveClass(/fi-active/);
+                await modal.locator('.fi-modal-heading').hover();
+                await modal.evaluate(async root => {
+                    await Promise.all(root.getAnimations({ subtree: true }).filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})));
+                });
+                await toggleOverride(false);
+                const before = await paint(modal);
+                await toggleOverride(true);
+                const after = await paint(modal);
+                expect(after.pageTabs).toEqual(before.pageTabs);
+                expect(after.active).toEqual(before.active);
+                expect(after.repeater).toEqual(before.repeater);
+                if (mode === 'light') expect(after).toEqual(before);
+                else {
+                    expect(after.window.backgroundColor).toBe('rgb(0, 0, 0)');
+                    expect(after.container.backgroundColor).toBe(after.window.backgroundColor);
+                    expect(after.navigation.backgroundColor).toBe(after.window.backgroundColor);
+                }
+                if ((await tab.innerText()).trim() === 'نمایش') await page.screenshot({ path: testInfo.outputPath('visualization-' + mode + '-' + width + '.png') });
+            }
+            await modalEvent(page, 'close-modal', 'analytics-audit-visualization');
+            await expect(modal).toBeHidden();
+        });
+    }
+    expect(errors).toEqual([]);
 });

@@ -40,25 +40,32 @@ class AnalyticsPostgresSeeder extends Seeder
         }
         $mapped = [
             'host' => $configuration['host'] ?? '', 'port' => $configuration['port'] ?? 5432,
-            'database' => $configuration['database'] ?? '', 'username' => $configuration['username'] ?? '',
-            'password' => $configuration['password'] ?? '', 'sslmode' => $configuration['sslmode'] ?? 'prefer',
+            'database' => $configuration['database'] ?? '', 'sslmode' => $configuration['sslmode'] ?? 'prefer',
         ];
-        Validator::make($mapped, [
-            'host' => 'required|string|max:200|regex:/^[a-zA-Z0-9_.\-:\[\]]+$/',
-            'port' => 'required|integer|min:1|max:65535', 'database' => 'required|string|max:150',
-            'username' => 'required|string|max:150', 'password' => 'nullable|string',
-            'sslmode' => 'required|in:disable,prefer,require,verify-full',
-        ])->validate();
-        $mapped['port'] = (int) $mapped['port'];
         Validator::make($this->options, ['connection_name' => 'required|string|max:150', 'sync' => 'required|boolean'])->validate();
 
         $sources = AnalyticsConnection::where('owner_id', $user->id)->where('driver', 'pgsql')->get();
         $connection = $sources->first(fn ($source) => ($source->metadata['_postgres_seed_profile'] ?? null) === $profile);
-        $connection ??= $sources->first(fn ($source) => $this->endpoint($source->configuration) === $this->endpoint($mapped));
-        $connection ??= new AnalyticsConnection([
-            'owner_id' => $user->id, 'name' => $this->options['connection_name'],
-            'driver' => 'pgsql', 'configuration' => $mapped,
-        ]);
+        if ($connection === null && is_string($mapped['host']) && is_string($mapped['database']) &&
+            (is_string($mapped['port']) || is_int($mapped['port']))) {
+            $endpoint = $this->endpoint($mapped);
+            if ($endpoint !== null) {
+                $connection = $sources->first(fn ($source) => $this->endpoint($source->configuration) === $endpoint);
+            }
+        }
+        if ($connection === null) {
+            $mapped += $this->reportingCredentials();
+            Validator::make($mapped, [
+                'host' => 'required|string|max:200|regex:/^[a-zA-Z0-9_.\\-:\\[\\]]+$/',
+                'port' => 'required|integer|min:1|max:65535', 'database' => 'required|string|max:150',
+                'sslmode' => 'required|in:disable,prefer,require,verify-full',
+            ])->validate();
+            $mapped['port'] = (int) $mapped['port'];
+            $connection = new AnalyticsConnection([
+                'owner_id' => $user->id, 'name' => $this->options['connection_name'],
+                'driver' => 'pgsql', 'configuration' => $mapped,
+            ]);
+        }
         ConnectionUniqueness::validate($connection);
         // Refresh schema before writing, and retain edits made in the panel.
         $catalog = $this->options['sync'] ? app(ConnectionManager::class)->catalog($connection) : null;
@@ -71,6 +78,26 @@ class AnalyticsPostgresSeeder extends Seeder
             $connection->save();
         });
         $this->command?->info('PostgreSQL source ready: '.$connection->id);
+    }
+
+    private function reportingCredentials(): array
+    {
+        $credentials = Validator::make([
+            'reporting_role' => config('analytics.reporting.role'),
+            'reporting_password' => config('analytics.reporting.password'),
+        ], [
+            'reporting_role' => ['required', 'string', function (string $attribute, mixed $value, \Closure $fail): void {
+                if (is_string($value) && (trim($value) !== $value || strlen($value) > 63 || str_contains($value, "\0"))) {
+                    $fail('نام حساب گزارش‌گیری باید بدون فاصلهٔ ابتدا و انتها، بدون NUL و حداکثر ۶۳ بایت باشد.');
+                }
+            }],
+            'reporting_password' => 'required|string|not_regex:/\\x00/',
+        ], [
+            'reporting_role.required' => 'برای ثبت اتصال جدید، ANALYTICS_REPORTING_ROLE را تنظیم کنید.',
+            'reporting_password.required' => 'برای ثبت اتصال جدید، ANALYTICS_REPORTING_PASSWORD را تنظیم کنید؛ حساب اصلی برنامه جایگزین نمی‌شود.',
+        ])->validate();
+
+        return ['username' => $credentials['reporting_role'], 'password' => $credentials['reporting_password']];
     }
 
     private function owner(): User

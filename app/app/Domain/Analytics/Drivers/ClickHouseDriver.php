@@ -5,8 +5,10 @@ namespace App\Domain\Analytics\Drivers;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
-class ClickHouseDriver implements DatabaseDriver
+class ClickHouseDriver implements DatabaseDriver, ProvidesResultColumns
 {
+    private array $resultColumns = [];
+
     public function __construct(private array $configuration) {}
 
     public function catalog(): array
@@ -25,8 +27,14 @@ class ClickHouseDriver implements DatabaseDriver
         return $this->query($sql, $bindings);
     }
 
+    public function resultColumns(): array
+    {
+        return $this->resultColumns;
+    }
+
     private function query(string $sql, array $bindings, bool $metadata = false): array
     {
+        $this->resultColumns = [];
         $resultLimit = max((int) config('analytics.preview_row_limit', 2000), (int) config('analytics.preview_aggregate_limit', 10000)) + 1;
         // A preview may be truncated; the schema must be complete or fail sync.
         $params = ['database' => $this->configuration['database'], 'readonly' => 2, 'max_execution_time' => 10, 'max_result_rows' => $metadata ? 0 : $resultLimit, 'result_overflow_mode' => $metadata ? 'throw' : 'break', 'max_memory_usage' => 100000000, 'default_format' => 'JSON', 'wait_end_of_query' => 1];
@@ -57,6 +65,22 @@ REGEX;
         if (! $response->successful() || ! is_array($response->json('data')) || ! empty($response->json('exception'))) {
             throw new RuntimeException('ClickHouse پاسخ معتبر نداد؛ اتصال، مجوز فقط‌خواندنی و Query را بررسی کنید.');
         }
+
+        $columns = [];
+        foreach ($response->json('meta') ?? [] as $column) {
+            if (! is_array($column) || ! isset($column['name'], $column['type'])) {
+                continue;
+            }
+            $rawType = (string) $column['type'];
+            $scalarType = $rawType;
+            while (preg_match('/^(?:Nullable|LowCardinality)\((.*)\)$/s', $scalarType, $wrapper)) {
+                $scalarType = $wrapper[1];
+            }
+            $type = preg_match('/^(?:Array|Map|Tuple|Nested|Object|AggregateFunction|SimpleAggregateFunction)\b/i', $scalarType)
+                ? 'text' : ConnectionManager::fieldType($scalarType);
+            $columns[] = ['key' => $column['name'], 'label' => $column['name'], 'type' => $type, 'raw_type' => $rawType];
+        }
+        $this->resultColumns = $columns;
 
         return $response->json('data');
     }

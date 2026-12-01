@@ -44,13 +44,14 @@ test.beforeAll(async () => {
         'import {Livewire,Alpine} from "./vendor/livewire/livewire/dist/livewire.esm.js";',
         'import select from "./public/js/filament/forms/components/select.js";',
         'import datePicker from "./public/js/filament/forms/components/date-time-picker.js";',
+        'import jalaliDatePicker from "./public/js/ariaieboy/jalali/components/jalali-datetime-picker.js";',
         'import {soarFloatingField} from "./resources/js/filament-forms.js";',
         'import {nativeFormMethods} from "./resources/js/analytics/native-forms.js";',
         'import {filterEnhancements} from "./resources/js/analytics/filter-enhancements.js";',
         'import {dashboardMethods} from "./resources/js/analytics/dashboards.js";',
         'window.dateFilterBridgeMethods={nativeFormMethods,filterEnhancements,dashboardMethods};',
         'window.Livewire=Livewire;window.Alpine=Alpine;',
-        'Alpine.data("selectFormComponent",select);Alpine.data("dateTimePickerFormComponent",datePicker);Alpine.data("soarFloatingField",soarFloatingField);',
+        'Alpine.data("selectFormComponent",select);Alpine.data("dateTimePickerFormComponent",datePicker);Alpine.data("jalaliDateTimePickerFormComponent",jalaliDatePicker);Alpine.data("soarFloatingField",soarFloatingField);',
         'document.querySelectorAll("[x-load]").forEach(node=>{node.removeAttribute("x-load");node.removeAttribute("x-load-src");});',
         'window.dateSubmissions=[];addEventListener("analytics-form-submitted",event=>window.dateSubmissions.push(event.detail));',
         'window.fixtureMorphs=0;Livewire.hook("morphed",()=>window.fixtureMorphs++);',
@@ -70,7 +71,7 @@ test.afterAll(async () => {
 });
 
 const field=(form,key)=>form.locator('[data-fixture-filter-field="'+key+'"]');
-let currentScenario='dashboard-date',nextPostUpdates=null;
+let currentScenario='dashboard-date';
 async function choose(page,form,key,value) {
     const before=await page.evaluate(()=>window.fixtureMorphs),wrapper=field(form,key);
     await wrapper.locator('.choices__inner').click();
@@ -85,15 +86,19 @@ async function pickDay(page,form,key,day,testInfo,screenshot) {
     await expect(display).toHaveAttribute('readonly');
     const trigger=picker.locator('button[x-ref="button"]'),panel=picker.locator('.fi-fo-date-time-picker-panel');
     await trigger.click();await expect(panel).toBeVisible();
-    // Seeded November2026 values make the genuine day grid deterministic.
-    await expect(panel.locator('select')).toHaveValue('10');
-    await expect(panel.locator('input[type="number"]').first()).toHaveValue('2026');
+    // Select through the installed Jalali component while asserting ISO output independently.
+    const target = await page.evaluate(iso => {
+        const date = window.dayjs(iso).toCalendarSystem('persian');
+        return {year:date.year(),month:date.month(),day:date.date(),display:date.format('YYYY/MM/DD')};
+    }, '2026-11-' + String(day).padStart(2,'0'));
+    await panel.locator('select').selectOption(String(target.month));
+    await expect(panel.locator('input[type="number"]').first()).toHaveValue(String(target.year));
     await expect.poll(()=>panel.evaluate(node=>{
         const r=node.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1;
     })).toBe(true);
     if(screenshot)await page.screenshot({path:testInfo.outputPath(screenshot),fullPage:false});
-    await panel.locator('[role="grid"] [role="option"]').filter({hasText:new RegExp('^'+day+'$')}).click();
-    await expect(display).toHaveValue('2026-11-'+String(day).padStart(2,'0'));
+    await panel.locator('[role="grid"] [role="option"]').filter({hasText:new RegExp('^'+target.day+'$')}).click();
+    await expect(display).toHaveValue(target.display);
     if(await panel.isVisible())await trigger.click();
     await expect(panel).toBeHidden();await expect(form).toBeVisible();
 }
@@ -114,7 +119,7 @@ async function submit(page,form,expected,invalid=false) {
     }
 }
 async function mount(page,scenario,mode,width) {
-    currentScenario=scenario;nextPostUpdates=null;
+    currentScenario=scenario;
     await page.setViewportSize({width,height:1100});await page.goto('http://date-filter-fixture.test/');
     await page.locator('html').evaluate((node,mode)=>node.classList.toggle('dark',mode==='dark'),mode);
     await page.addStyleTag({content:styles+'\n'+fixtures[scenario].palette+'\n'+panelFontCss()});await awaitPanelFonts(page);
@@ -185,7 +190,7 @@ async function assertScalarWidgetBridge(page,form,requests) {
 }
 test('dashboard and report date filters select real calendar dates and reject bad ranges locally',async({page},testInfo)=>{
     test.setTimeout(360000);
-    const errors=[],transportErrors=[],widgetRequests=[];page.on('pageerror',error=>errors.push(error.message));
+    const errors=[],transportErrors=[],widgetRequests=[];page.on('pageerror',error=>{errors.push(error.message);console.error('Calendar browser error: '+error.message);});
     await page.route('http://date-filter-fixture.test/**',async route=>{
         const widget=new URL(route.request().url()).pathname.match(/^\/analytics\/api\/dashboards\/125\/widgets\/(between|eq|native)\/query$/);
         if(widget){
@@ -194,19 +199,27 @@ test('dashboard and report date filters select real calendar dates and reject ba
         }
         if(route.request().method()==='POST') {
             const payload=route.request().postDataJSON();
-            if(nextPostUpdates) {
-                const submit=payload.components.find(component=>component.calls.some(call=>call.method==='submitWorkbenchForm'));
-                if(submit){Object.assign(submit.updates,nextPostUpdates);nextPostUpdates=null;}
-            }
             try{return await route.fulfill({json:await requestComponent(payload)});}
-            catch(error){transportErrors.push(error.message);return route.fulfill({status:500,json:{fixtureError:error.message}});}
+            catch(error){transportErrors.push(error.message);console.error('Calendar fixture transport: '+error.message);return route.fulfill({status:500,json:{fixtureError:error.message}});}
         }
         const fixture=fixtures[currentScenario];
         return route.fulfill({contentType:'text/html;charset=utf-8',body:'<!doctype html><html lang="fa" dir="rtl" class="fi"><head><meta charset="utf-8">'+fixture.livewireStyles+'<script>window.livewireScriptConfig={uri:"/livewire/update",csrf:"fixture",nonce:"",progressBar:true};</script></head><body class="fi-body"><main class="fi-main"><section class="fi-page">'+fixture.markup+'</section></main></body></html>'});
     });
     // New fields after real morphs use their actual lazy-loaded Vendor modules.
     for(const name of ['select','date-time-picker'])await page.route('**/js/filament/forms/components/'+name+'.js*',route=>route.fulfill({contentType:'application/javascript',headers:{'access-control-allow-origin':'*'},body:fs.readFileSync('public/js/filament/forms/components/'+name+'.js','utf8')}));
-    for(const width of [1440,390])for(const mode of ['light','dark']) {
+    await page.route('**/js/ariaieboy/jalali/components/jalali-datetime-picker.js*',route=>route.fulfill({contentType:'application/javascript',headers:{'access-control-allow-origin':'*'},body:fs.readFileSync('public/js/ariaieboy/jalali/components/jalali-datetime-picker.js','utf8')}));
+    // The readonly vendor picker cannot create malformed state. Validate tampered
+    // raw input through PHP without asking Alpine to render an impossible date.
+    const snapshot = await page.evaluate(markup => {
+        const template=document.createElement('template');template.innerHTML=markup;
+        return template.content.querySelector('[wire\\:snapshot]').getAttribute('wire:snapshot');
+    },fixtures['dashboard-date'].markup);
+    const invalid=await requestComponent({components:[{snapshot,updates:{'workbenchData.date_from':'garbage'},calls:[{path:'',method:'submitWorkbenchForm',params:[]}]}]});
+    expect(JSON.parse(invalid.components[0].snapshot).memo.errors['workbenchData.date_from']).toHaveLength(1);
+    expect(invalid.components[0].effects.html).toContain('fi-fo-field-wrp-error-message');
+    expect(invalid.components[0].effects.dispatches ?? []).not.toEqual(expect.arrayContaining([expect.objectContaining({name:'analytics-form-submitted'})]));
+    const focused=process.env.ANALYTICS_DATE_CALENDAR_FOCUSED==='1';
+    for(const width of focused?[1440]:[1440,390])for(const mode of focused?['light']:['light','dark']) {
         let form=await mount(page,'dashboard-date',mode,width);
         await expect(form.locator('.fi-fo-date-time-picker')).toHaveCount(2);
         await pickDay(page,form,'date_from',10,testInfo,'calendar-'+mode+'-'+width+'.png');
@@ -214,9 +227,7 @@ test('dashboard and report date filters select real calendar dates and reject ba
         let data=await submit(page,form,{value_mode:'range',date_from:'2026-11-10',date_to:'2026-11-20'});
         expect(data).not.toHaveProperty('from');expect(data).not.toHaveProperty('to');
         const display=field(form,'date_from').locator('.fi-fo-date-time-picker-display-text-input');
-        await display.focus();await display.pressSequentially('garbage');await expect(display).toHaveValue('2026-11-10');
-        // Simulate an invalid posted draft; validation must stop it before the submit bridge event.
-        nextPostUpdates={'workbenchData.date_from':'garbage'};await submit(page,form,{},true);
+        await display.focus();await display.pressSequentially('garbage');await expect(display).toHaveValue('1405/08/19');
         await pickDay(page,form,'date_from',20,testInfo);await pickDay(page,form,'date_to',10,testInfo);
         await submit(page,form,{},true);
         await pickDay(page,form,'date_to',25,testInfo);

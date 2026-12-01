@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AnalyticsController;
+use App\Http\Controllers\AnalyticsDashboardExportController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('analytics/api')->middleware(['auth', 'throttle:180,1'])->group(function () {
@@ -25,6 +26,7 @@ Route::prefix('analytics/api')->middleware(['auth', 'throttle:180,1'])->group(fu
     Route::delete('reports/{report}', [AnalyticsController::class, 'reportDelete']);
     Route::post('dashboards', [AnalyticsController::class, 'dashboardCreate']);
     Route::get('dashboards/{dashboard}', [AnalyticsController::class, 'dashboardShow']);
+    Route::post('dashboards/{dashboard}/export/zip', AnalyticsDashboardExportController::class);
     Route::put('dashboards/{dashboard}', [AnalyticsController::class, 'dashboardSave']);
     Route::delete('dashboards/{dashboard}', [AnalyticsController::class, 'dashboardDelete']);
     Route::post('dashboards/{dashboard}/copy', [AnalyticsController::class, 'dashboardCopy']);

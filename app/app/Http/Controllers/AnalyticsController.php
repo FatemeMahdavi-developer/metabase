@@ -5,9 +5,10 @@ namespace App\Http\Controllers;
 use App\Domain\Analytics\ClickBehaviorValidator;
 use App\Domain\Analytics\ConnectionUniqueness;
 use App\Domain\Analytics\DashboardStore;
-use App\Domain\Analytics\DrillService;
 use App\Domain\Analytics\DrillResultPage;
+use App\Domain\Analytics\DrillService;
 use App\Domain\Analytics\Drivers\ConnectionManager;
+use App\Domain\Analytics\ReportDates;
 use App\Domain\Analytics\ReportRunner;
 use App\Models\AnalyticsConnection;
 use App\Models\AnalyticsDashboard;
@@ -28,6 +29,15 @@ use Illuminate\Validation\ValidationException;
 class AnalyticsController extends Controller
 {
     public function __construct(private ReportRunner $runner, private DashboardStore $store, private ConnectionManager $connections, private DrillService $drills, private DrillResultPage $drillPages) {}
+
+    public function callAction($method, $parameters)
+    {
+        $response = $this->{$method}(...array_values($parameters));
+
+        return is_array($response) && ! array_is_list($response)
+            ? [...$response, 'date_labels' => ReportDates::labels([$response, request()->input('parameters', [])])]
+            : $response;
+    }
 
     public function index(Request $request): array
     {
@@ -461,7 +471,7 @@ class AnalyticsController extends Controller
     {
         abort_unless($dashboard->canEdit($request->user()->id), 403);
 
-        return AnalyticsDashboardRevision::query()->where('dashboard_id', $dashboard->id)->orderByDesc('version')->get(['id', 'version', 'created_at'])->toArray();
+        return AnalyticsDashboardRevision::query()->where('dashboard_id', $dashboard->id)->orderByDesc('version')->get(['id', 'version', 'created_at'])->each->append('created_at_display')->toArray();
     }
 
     public function restore(Request $request, AnalyticsDashboard $dashboard, int $revision): array

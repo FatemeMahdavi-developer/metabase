@@ -110,6 +110,17 @@ class DashboardStore
         }
         foreach ($data['filters'] as $index => &$filter) {
             $filter['default_value'] = $payload['filters'][$index]['default_value'] ?? null;
+            if ($filter['type'] === 'date') {
+                $value = $filter['default_value'];
+                if (is_array($value) && array_is_list($value)) {
+                    $filter['default_value'] = array_map(fn ($date) => ReportDates::normalize($date), $value);
+                } elseif (is_array($value) && ($value['kind'] ?? null) === 'date_range') {
+                    [$from, $to] = $this->dateParameterRange($value);
+                    $filter['default_value'] = [...$value, 'from' => $from, 'to' => $to];
+                } elseif (! is_array($value)) {
+                    $filter['default_value'] = ReportDates::normalize($value);
+                }
+            }
             foreach ($filter['bindings'] as $binding) {
                 $widget = collect($data['widgets'])->firstWhere('key', $binding['widget_key']);
                 if (! $widget || $widget['type'] !== 'report') {

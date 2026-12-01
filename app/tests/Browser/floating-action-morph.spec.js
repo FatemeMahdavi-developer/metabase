@@ -8,7 +8,7 @@ let markup, styles, scripts;
 test.beforeAll(async () => {
     markup = JSON.parse(execFileSync(path.resolve('../.tools/php/php.exe'), ['tests/Browser/helpers/export-floating-action.php'], { encoding: 'utf8', timeout: 60000 }));
     markup.invalidId = markup.invalid.match(/wire:id="([^"]+)"/)[1];
-    expect(markup.initial).not.toContain('soar-form-modal');
+    expect(markup.initial).not.toMatch(/class="[^"]*\bsoar-form-modal\b/);
     expect(markup.invalid).toContain('fi-fo-field-wrp-error-message');
     styles = [
         'public/css/filament/support/support.css',

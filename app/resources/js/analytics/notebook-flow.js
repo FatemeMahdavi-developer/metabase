@@ -1,5 +1,6 @@
 import { e, copy, uid, icon, button, iconButton, entries, operators, grains, tableHtml } from "./ui";
 import { joinedMetadataField } from './metadata-labels';
+import { dateValueText } from './result-values';
 
 const metrics = { count: 'تعداد ردیف‌ها', sum: 'مجموع', avg: 'میانگین', min: 'کمینه', max: 'بیشینه', count_distinct: 'تعداد مقادیر یکتا' };
 const titles = { data: 'داده‌ها', join: 'اتصال داده‌ها', expression: 'ستون سفارشی', filter: 'فیلتر', summarize: 'خلاصه‌سازی', sort: 'مرتب‌سازی', limit: 'محدودیت ردیف‌ها' };
@@ -8,9 +9,9 @@ const symbols = { join: 'join', expression: 'text', filter: 'filter', summarize:
 const emptyFilterOperators = ['is_null', 'not_null', 'is_empty', 'not_empty'];
 const partialTextOperators = ['contains', 'not_contains', 'starts_with', 'ends_with'];
 const dateParts = {
-    day_of_week: { label: 'روزهای هفته', values: ['دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه', 'یکشنبه'].map((label, index) => ({ key: index + 1, label })) },
-    month: { label: 'ماه‌های سال', values: ['ژانویه', 'فوریه', 'مارس', 'آوریل', 'مه', 'ژوئن', 'ژوئیه', 'اوت', 'سپتامبر', 'اکتبر', 'نوامبر', 'دسامبر'].map((label, index) => ({ key: index + 1, label })) },
-    quarter: { label: 'فصل‌های سال', values: [1, 2, 3, 4].map(key => ({ key, label: 'سه‌ماههٔ ' + key })) },
+    day_of_week: { label: 'روزهای هفته', values: ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'].map((label, index) => ({ key: index + 1, label })) },
+    month: { label: 'ماه‌های سال', values: ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'].map((label, index) => ({ key: index + 1, label })) },
+    quarter: { label: 'فصل‌های سال', values: [1, 2, 3, 4].map(key => ({ key, label: 'فصل ' + key })) },
     hour: { label: 'ساعت‌های روز', values: Array.from({ length: 24 }, (_, key) => ({ key, label: String(key).padStart(2, '0') + ':00' })) },
 };
 const relativeDateUnits = { day: 'روز', week: 'هفته', month: 'ماه', quarter: 'فصل', year: 'سال' };
@@ -63,7 +64,7 @@ export function queryFilterValueLabel(row, type) {
     if (emptyFilterOperators.includes(row.operator)) return '';
     if (row.relative_date) { const relative = row.relative_date; return relative.direction === 'current' ? `${relativeDateUnits[relative.unit]} جاری` : `${relative.amount} ${relativeDateUnits[relative.unit]} ${relative.direction === 'future' ? 'آینده' : 'گذشته'}${relative.include_current ? ' و دورهٔ جاری' : ''}`; }
     if (row.date_part && dateParts[row.date_part]) return dateParts[row.date_part].label + ': ' + (row.value || []).map(value => dateParts[row.date_part].values.find(choice => choice.key === Number(value))?.label || value).join('، ');
-    const label = value => type === 'boolean' ? Number(value) === 0 ? 'خیر' : 'بله' : value ?? '';
+    const label = value => type === 'boolean' ? Number(value) === 0 ? 'خیر' : 'بله' : type === 'date' ? dateValueText(value) : value ?? '';
     return Array.isArray(row.value) ? row.value.map(label).join('، ') : label(row.value);
 }
 

@@ -5,9 +5,11 @@ namespace App\Domain\Analytics\Drivers;
 use PDO;
 use RuntimeException;
 
-class SqliteDriver implements DatabaseDriver
+class SqliteDriver implements DatabaseDriver, ProvidesResultColumns
 {
     private PDO $pdo;
+
+    private array $resultColumns = [];
 
     public function __construct(array $configuration)
     {
@@ -55,6 +57,7 @@ class SqliteDriver implements DatabaseDriver
 
     public function select(string $sql, array $bindings = []): array
     {
+        $this->resultColumns = [];
         $statement = $this->pdo->prepare($sql);
         foreach ($bindings as $key => $value) {
             $type = match (true) {
@@ -66,6 +69,24 @@ class SqliteDriver implements DatabaseDriver
         }
         $statement->execute();
 
-        return $statement->fetchAll();
+        // SQLite expression types reflect the current row and become null after fetching all rows.
+        $columns = [];
+        for ($index = 0; $index < $statement->columnCount(); $index++) {
+            $metadata = $statement->getColumnMeta($index);
+            if (! is_array($metadata) || ! isset($metadata['name'])) {
+                continue;
+            }
+            $rawType = (string) ($metadata['sqlite:decl_type'] ?? $metadata['native_type'] ?? '');
+            $columns[] = ['key' => $metadata['name'], 'label' => $metadata['name'], 'type' => ConnectionManager::fieldType($rawType), 'raw_type' => $rawType];
+        }
+        $rows = $statement->fetchAll();
+        $this->resultColumns = $columns;
+
+        return $rows;
+    }
+
+    public function resultColumns(): array
+    {
+        return $this->resultColumns;
     }
 }

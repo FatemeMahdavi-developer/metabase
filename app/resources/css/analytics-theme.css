@@ -132,14 +132,11 @@
 #analytics-studio .mb-icon-btn { color: var(--mb-muted); border-radius: var(--soar-radius-sm); }
 #analytics-studio .mb-icon-btn:hover { color: var(--mb-accent-text); background: var(--mb-accent-soft); }
 #analytics-studio :is(button, a, input, select, textarea, [role="button"]):not(.fi-select-input):not(:where(.fi-btn, .fi-icon-btn, .fi-ta *, .fi-input-wrp *, .fi-fo-field-wrp *)):focus-visible { outline: 2px solid var(--mb-focus); outline-offset: 3px; }
-#analytics-studio :is(.mb-schema-tables, .mb-preview, .mb-step-preview) { background: var(--mb-surface); }
 #analytics-studio .mb-list-row:hover { background: var(--mb-surface-hover); }
 #analytics-studio :is(.mb-badge, .mb-count) { background: var(--mb-accent-soft); color: var(--mb-accent-text); }
 #analytics-studio .mb-empty .mb-icon { color: var(--mb-accent-text); opacity: .65; }
 #analytics-studio .mb-loading::before { border-color: var(--mb-border-strong); border-top-color: var(--mb-primary-bg); }
 #analytics-studio .mb-error { color: var(--mb-error); background: var(--mb-error-soft); }
-#analytics-studio .mb-toast { color: var(--mb-chart-tooltip-text); background: var(--mb-chart-tooltip-bg); box-shadow: var(--mb-menu-shadow); border-radius: var(--soar-radius-md); }
-#analytics-studio .mb-toast.error { background: var(--mb-error-soft); color: var(--mb-error); border: 1px solid var(--mb-error); }
 #analytics-studio .mb-note { background: var(--mb-accent-soft); color: var(--mb-accent-text); border-color: var(--mb-accent-border); border-radius: var(--soar-radius-md); }
 #analytics-studio .mb-editbar { color: var(--mb-on-accent); background: var(--mb-primary-bg); }
 #analytics-studio .mb-editbar .mb-btn:not(.fi-btn) { color: var(--mb-on-accent); background: transparent; border-color: var(--mb-chip-divider); }
@@ -160,7 +157,6 @@
 #analytics-studio .mb-notebook-chip .mb-icon-btn { color: inherit; border-inline-start-color: var(--mb-chip-divider); }
 #analytics-studio :is(.mb-chip, .mb-condition-chip) { color: var(--mb-accent-text); background: var(--mb-accent-soft); border-color: var(--mb-accent-border); }
 #analytics-studio .mb-round-add { color: var(--mb-muted); background: var(--mb-surface); border-color: var(--mb-border-strong); }
-#analytics-studio .mb-question-result .mb-preview-meta { background: var(--mb-surface); }
 
 #analytics-studio :is(.mb-native-editor) { background: var(--mb-surface-code); }
 #analytics-studio .mb-sql-gutter { background: var(--mb-surface-soft); color: var(--mb-muted); }

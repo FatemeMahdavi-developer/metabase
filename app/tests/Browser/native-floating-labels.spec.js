@@ -5,17 +5,20 @@ import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { panelFontCss, awaitPanelFonts } from './helpers/panel-fonts.js';
 
-let markup, script, styles;
+let markup, prefilledMarkup, script, styles;
 test.beforeAll(async () => {
     markup = execFileSync(path.resolve('../.tools/php/php.exe'), ['tests/Browser/helpers/export-floating-fields.php'], { encoding: 'utf8', timeout: 60000 });
+    prefilledMarkup = execFileSync(path.resolve('../.tools/php/php.exe'), ['tests/Browser/helpers/export-floating-fields.php', '--prefilled'], { encoding: 'utf8', timeout: 60000 });
     const bundle = await build({
         stdin: { contents: [
             'import { Livewire, Alpine } from "./vendor/livewire/livewire/dist/livewire.esm.js";',
             'import select from "./public/js/filament/forms/components/select.js";',
-            'import { soarFloatingField } from "./resources/js/filament-forms.js";',
+            'import textarea from "./vendor/filament/forms/dist/components/textarea.js";',
             'window.Livewire = Livewire; window.Alpine = Alpine;',
             'Alpine.data("selectFormComponent", select);',
-            'Alpine.data("soarFloatingField", soarFloatingField);',
+            // A transferred host panel may not load the project forms bundle.
+            // Register only Vendor components; labels must work without the custom factory.
+            'Alpine.data("textareaFormComponent", textarea);',
             'document.querySelectorAll("[x-load]").forEach(node => { node.removeAttribute("x-load"); node.removeAttribute("x-load-src"); });',
             'Livewire.start();',
             'window.dispatchEvent(new CustomEvent("open-modal", { detail:{id:"analytics-native-form"} }));',
@@ -60,7 +63,7 @@ function responseFor(payload) {
     }), assets: [] };
 }
 
-async function mount(page, mode, width) {
+async function mount(page, mode, width, prefilled = false) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize({ width, height: 1100 });
@@ -68,7 +71,7 @@ async function mount(page, mode, width) {
         if (route.request().method() === 'POST') return route.fulfill({ json: responseFor(route.request().postDataJSON()) });
         return route.fulfill({
             contentType: 'text/html; charset=utf-8',
-            body: '<html lang="fa" dir="rtl" class="fi ' + (mode === 'dark' ? 'dark' : '') + '"><head><meta charset="utf-8"><script>window.livewireScriptConfig={uri:"/livewire/update",csrf:"fixture",nonce:"",progressBar:true};</script></head><body><main class="fi-main-ctn fi-page">' + markup + '</main></body></html>',
+            body: '<html lang="fa" dir="rtl" class="fi ' + (mode === 'dark' ? 'dark' : '') + '"><head><meta charset="utf-8"><script>window.livewireScriptConfig={uri:"/livewire/update",csrf:"fixture",nonce:"",progressBar:true};</script></head><body><main class="fi-main-ctn fi-page">' + (prefilled ? prefilledMarkup : markup) + '</main></body></html>',
         });
     });
     await page.goto('http://floating-fixture.test/');
@@ -102,6 +105,42 @@ async function resting(wrapper) {
         const { center, height } = await offset(wrapper);
         return Math.abs(center - Math.min(height, 40) / 2);
     }).toBeLessThan(2);
+}
+
+for (const mode of ['light', 'dark']) {
+    test('prefilled labels remain above values without the project forms bundle: ' + mode, async ({ page }) => {
+        const { form, errors } = await mount(page, mode, 1440, true);
+        for (const name of ['text', 'native', 'choices', 'multiple', 'textarea', 'zero']) {
+            const wrapper = field(form, name);
+            await expect(wrapper).toHaveClass(/soar-floating-has-value/);
+            await floating(wrapper);
+        }
+
+        // Clear initially filled controls, then update the reactive draft without
+        // a network request. A server-rendered class must not become stuck.
+        for (const [name, key, empty, filled] of [
+            ['text', 'name', '', 'گزارش جدید'],
+            ['native', 'direction', null, 'asc'],
+            ['choices', 'report_id', null, 'books'],
+            ['multiple', 'suggestions', [], ['books']],
+            ['textarea', 'content', '', 'توضیح جدید'],
+            ['zero', 'limit', null, 0],
+        ]) {
+            const wrapper = field(form, name);
+            const set = value => page.evaluate(({ key, value }) => {
+                window.Livewire.find(document.querySelector('[wire\\:id]').getAttribute('wire:id'))
+                    .$set('workbenchData.' + key, value, false);
+            }, { key, value });
+            await set(empty);
+            await blur(page);
+            await expect(wrapper).not.toHaveClass(/soar-floating-has-value/);
+            await resting(wrapper);
+            await set(filled);
+            await expect(wrapper).toHaveClass(/soar-floating-has-value/);
+            await floating(wrapper);
+        }
+        expect(errors).toEqual([]);
+    });
 }
 
 for (const mode of ['light', 'dark']) for (const width of [1440, 390]) {

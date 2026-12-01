@@ -95,7 +95,7 @@ class AnalyticsConnectionResource extends Resource
                 TextColumn::make('driver')->label(__('analytics.connections.table.engine'))->formatStateUsing(fn (string $state) => AnalyticsDatabaseDriver::tryFrom($state)?->label() ?? $state)->badge(),
                 TextColumn::make('status')->label(__('analytics.connections.table.status'))->getStateUsing(fn (AnalyticsConnection $record) => $record->synced_at ? __('analytics.connections.table.synced') : __('analytics.connections.table.needs_sync'))->badge()->color(fn (AnalyticsConnection $record) => $record->synced_at ? 'success' : 'warning'),
                 TextColumn::make('table_count')->label(__('analytics.connections.table.tables'))->getStateUsing(fn (AnalyticsConnection $record) => count($record->catalog ?? [])),
-                TextColumn::make('synced_at')->label(__('analytics.connections.table.last_sync'))->since()->placeholder(__('analytics.connections.table.never'))->sortable(),
+                TextColumn::make('synced_at')->label(__('analytics.connections.table.last_sync'))->jalaliDate('Y/m/d H:i')->extraCellAttributes(['dir' => 'ltr'])->placeholder(__('analytics.connections.table.never'))->sortable(),
             ])
             ->filters([Tables\Filters\SelectFilter::make('driver')->label(__('analytics.connections.table.engine'))->options(AnalyticsDatabaseDriver::options())])
             ->recordUrl(fn (AnalyticsConnection $record) => AnalyticsDatabaseBrowser::getUrl(['record' => $record->id]))

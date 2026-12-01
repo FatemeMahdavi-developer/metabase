@@ -9,6 +9,7 @@ use App\Models\AnalyticsConnection;
 use App\Models\AnalyticsDashboard;
 use App\Models\AnalyticsReport;
 use App\Models\User;
+use Ariaieboy\Jalali\CalendarUtils;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -177,7 +178,7 @@ class FilterValuesTest extends TestCase
         $this->assertSame(2, count($store->widgetQuery($this->dashboard, 'card', ['label' => null], true, false, $this->snapshot)['rows']));
     }
 
-    public function test_relative_dates_follow_metabase_period_semantics_and_recompute_each_day(): void
+    public function test_relative_dates_follow_jalali_calendar_period_semantics_and_recompute_each_day(): void
     {
         $store = app(DashboardStore::class);
         CarbonImmutable::setTestNow('2026-03-15 10:00:00');
@@ -186,9 +187,9 @@ class FilterValuesTest extends TestCase
         $this->assertSame(['2026-03-08', '2026-03-15', false], $store->dateParameterRange([...$marker, 'include_current' => true]));
         CarbonImmutable::setTestNow('2026-03-16 10:00:00');
         $this->assertSame(['2026-03-09', '2026-03-15', false], $store->dateParameterRange($marker));
-        $this->assertSame(['2026-02-01', '2026-02-28', true], $store->dateParameterRange([...$marker, 'unit' => 'month', 'amount' => 1, 'exclude' => true]));
-        $this->assertSame(['2026-01-01', '2026-03-31', false], $store->dateParameterRange([...$marker, 'unit' => 'quarter', 'direction' => 'current']));
-        $this->assertSame(['2026-04-01', '2026-05-31', false], $store->dateParameterRange([...$marker, 'unit' => 'month', 'amount' => 2, 'direction' => 'future']));
+        $this->assertSame(['2026-01-21', '2026-02-19', true], $store->dateParameterRange([...$marker, 'unit' => 'month', 'amount' => 1, 'exclude' => true]));
+        $this->assertSame(['2025-12-22', '2026-03-20', false], $store->dateParameterRange([...$marker, 'unit' => 'quarter', 'direction' => 'current']));
+        $this->assertSame(['2026-03-21', '2026-05-21', false], $store->dateParameterRange([...$marker, 'unit' => 'month', 'amount' => 2, 'direction' => 'future']));
     }
 
     public function test_filter_settings_preserve_false_zero_and_column_click_rules_when_saved(): void
@@ -341,7 +342,7 @@ class FilterValuesTest extends TestCase
         $rows = $pdo->query('SELECT id, happened_at FROM records ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
         $snapshot = [...$this->snapshot, 'filters' => [$this->filter('period', 'happened_at', 'date')]];
         $store = app(DashboardStore::class);
-        foreach ([['day_of_week', [6, 7]], ['month', [2]], ['quarter', [1]], ['hour', [12]]] as [$part, $values]) {
+        foreach ([['day_of_week', [1, 7]], ['month', [12]], ['quarter', [4]], ['hour', [12]]] as [$part, $values]) {
             foreach ([true, false] as $exclude) {
                 $marker = ['kind' => 'date_parts', 'part' => $part, 'values' => $values, 'exclude' => $exclude];
                 $expected = [];
@@ -350,8 +351,9 @@ class FilterValuesTest extends TestCase
                         continue;
                     }
                     $date = new \DateTimeImmutable($row['happened_at']);
+                    [, $jalaliMonth] = CalendarUtils::toJalali((int) $date->format('Y'), (int) $date->format('n'), (int) $date->format('j'));
                     $value = match ($part) {
-                        'day_of_week' => (int) $date->format('N'), 'month' => (int) $date->format('n'), 'quarter' => (int) ceil((int) $date->format('n') / 3), 'hour' => (int) $date->format('G')
+                        'day_of_week' => ((int) $date->format('w') + 1) % 7 + 1, 'month' => $jalaliMonth, 'quarter' => (int) ceil($jalaliMonth / 3), 'hour' => (int) $date->format('G')
                     };
                     if (in_array($value, $values, true) !== $exclude) {
                         $expected[] = (int) $row['id'];

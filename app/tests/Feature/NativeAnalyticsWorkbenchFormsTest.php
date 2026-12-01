@@ -68,8 +68,7 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
             ->fillForm(['from' => '10', 'to' => '20'], 'workbenchForm')
             ->call('submitWorkbenchForm')
             ->assertHasNoFormErrors()
-            ->assertDispatched('analytics-form-submitted', fn ($event, $data) =>
-                $data['data']['operator'] === 'between'
+            ->assertDispatched('analytics-form-submitted', fn ($event, $data) => $data['data']['operator'] === 'between'
                 && $data['data']['from'] === '10'
                 && $data['data']['to'] === '20'
                 && ! array_key_exists('value', $data['data'])
@@ -89,8 +88,7 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
             ->assertFormFieldIsHidden('value', 'workbenchForm')
             ->call('submitWorkbenchForm')
             ->assertHasNoFormErrors()
-            ->assertDispatched('analytics-form-submitted', fn ($event, $data) =>
-                $data['data']['operator'] === 'is_null'
+            ->assertDispatched('analytics-form-submitted', fn ($event, $data) => $data['data']['operator'] === 'is_null'
                 && ! array_key_exists('value', $data['data'])
                 && ! array_key_exists('from', $data['data'])
                 && ! array_key_exists('to', $data['data'])
@@ -103,7 +101,7 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
             ->call('openWorkbenchForm', 'filter_value', [
                 'value_mode' => 'range', 'date_from' => 'garbage', 'date_to' => 'also-invalid',
             ], ['type' => 'date', 'operator' => 'between'], 'date-range')
-            ->assertSee('dateTimePickerFormComponent', false)
+            ->assertSee('jalaliDateTimePickerFormComponent', false)
             ->call('submitWorkbenchForm')
             ->assertHasFormErrors(['date_from' => 'required', 'date_to' => 'required'], 'workbenchForm')
             ->assertNotDispatched('analytics-form-submitted')
@@ -119,8 +117,7 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
             ->fillForm(['date_from' => '2026-11-01 00:00:00', 'date_to' => '2026-11-15 00:00:00', 'exclude' => true], 'workbenchForm')
             ->call('submitWorkbenchForm')
             ->assertHasNoFormErrors()
-            ->assertDispatched('analytics-form-submitted', fn ($event, $data) =>
-                $data['data']['date_from'] === '2026-11-01'
+            ->assertDispatched('analytics-form-submitted', fn ($event, $data) => $data['data']['date_from'] === '2026-11-01'
                 && $data['data']['date_to'] === '2026-11-15'
                 && $data['data']['exclude']
                 && ! array_key_exists('from', $data['data'])
@@ -144,8 +141,7 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
                 ->call('openWorkbenchForm', 'filter_value', $draft, ['type' => $type, 'operator' => $operator], 'date-mode-'.$index)
                 ->call('submitWorkbenchForm')
                 ->assertHasNoFormErrors()
-                ->assertDispatched('analytics-form-submitted', fn ($event, $data) =>
-                    array_intersect_key($data['data'], $expected) === $expected
+                ->assertDispatched('analytics-form-submitted', fn ($event, $data) => array_intersect_key($data['data'], $expected) === $expected
                 );
         }
         Livewire::test(AnalyticsReportEditor::class, ['record' => 'new'])
@@ -209,6 +205,52 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
                 ->assertSuccessful()
                 ->assertSee('data-analytics-native-form', false);
         }
+    }
+
+    public function test_visualization_color_pickers_share_floating_labels_and_preserve_color_state(): void
+    {
+        $component = Livewire::test(AnalyticsReportEditor::class, ['record' => 'new'])
+            ->call('openWorkbenchForm', 'visualization', [
+                'display' => 'bar', 'color' => '#5634AB',
+                'series_colors' => [['key' => 'sales', 'label' => 'Sales', 'color' => '#123456']],
+            ], [], 'floating-colors');
+        $fields = $component->instance()->workbenchForm->getFlatFields(withHidden: true);
+        $items = $fields['series_colors']->getChildComponentContainers();
+        $itemKey = array_key_first($items);
+        $nestedColor = $items[$itemKey]->getFlatFields(withHidden: true)['color'];
+        $nestedPath = $nestedColor->getStatePath();
+        $document = new \DOMDocument;
+        $document->loadHTML($component->html(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($document);
+
+        foreach ([[$fields['color'], '#5634AB'], [$nestedColor, '#123456']] as [$field, $expected]) {
+            $this->assertInstanceOf(\Filament\Forms\Components\ColorPicker::class, $field);
+            $this->assertSame($expected, $field->getState());
+            $wrapper = $xpath->query('//input[@id="'.$field->getId().'"]/ancestor::*[@data-field-wrapper][1]')->item(0);
+            $this->assertNotNull($wrapper);
+            $this->assertStringContainsString('soar-floating-field', $wrapper->getAttribute('class'));
+            $this->assertStringContainsString('soar-floating-has-value', $wrapper->getAttribute('class'));
+            $this->assertStringContainsString($field->getStatePath(), $wrapper->getAttribute('x-data'));
+            $this->assertSame("{ 'soar-floating-has-value': hasValue }", $wrapper->getAttribute('x-bind:class'));
+            $this->assertSame($expected, $wrapper->getElementsByTagName('hex-color-picker')->item(0)->getAttribute('color'));
+        }
+
+        $component->set($nestedPath, '')
+            ->assertSet('workbenchData.color', '#5634AB')
+            ->call('submitWorkbenchForm')
+            ->assertHasFormErrors(['series_colors.'.$itemKey.'.color' => 'required'], 'workbenchForm')
+            ->assertNotDispatched('analytics-form-submitted');
+        $document->loadHTML($component->html(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $wrapper = (new \DOMXPath($document))->query('//input[@id="'.$nestedColor->getId().'"]/ancestor::*[@data-field-wrapper][1]')->item(0);
+        $this->assertStringNotContainsString('soar-floating-has-value', $wrapper->getAttribute('class'));
+
+        $component->set('workbenchData.color', '#A1B2C3')->set($nestedPath, '#0f4c81')
+            ->call('submitWorkbenchForm')->assertHasNoFormErrors()
+            ->assertDispatched('analytics-form-submitted', fn ($event, $data) => $data['requestId'] === 'floating-colors'
+                && $data['data']['color'] === '#A1B2C3'
+                && array_values($data['data']['series_colors'])[0]['key'] === 'sales'
+                && array_values($data['data']['series_colors'])[0]['color'] === '#0f4c81'
+            );
     }
 
     public function test_visualization_numeric_constraints_are_enforced_by_filament(): void
@@ -289,8 +331,7 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
             ->assertFormFieldIsEnabled('value', 'workbenchForm')
             ->call('submitWorkbenchForm')
             ->assertHasNoFormErrors()
-            ->assertDispatched('analytics-form-submitted', fn ($event, $data) =>
-                $data['requestId'] === 'multiple-values'
+            ->assertDispatched('analytics-form-submitted', fn ($event, $data) => $data['requestId'] === 'multiple-values'
                 && $data['data']['suggestions'] === $selected
                 && $data['data']['value_mode'] === 'specific'
                 && $data['data']['value'] === 'manual'
@@ -301,18 +342,21 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
     {
         $component = Livewire::test(AnalyticsReportEditor::class, ['record' => 'new'])
             ->call('openWorkbenchForm', 'report', ['name' => 'Report', 'add_to_dashboard' => false], [], 'floating-report')
-            ->assertSee('x-data="soarFloatingField(', false);
+            ->assertDontSee('x-data="soarFloatingField(', false);
         $fields = $component->instance()->workbenchForm->getFlatFields(withHidden: true);
 
         foreach (['name', 'description', 'folder_id'] as $name) {
             $attributes = $fields[$name]->getExtraFieldWrapperAttributes();
             $this->assertStringContainsString('soar-floating-field', $attributes['class']);
-            $this->assertSame("soarFloatingField('workbenchData.{$name}')", (string) $attributes['x-data']);
+            $this->assertStringContainsString("this.\$wire.\$get('workbenchData.{$name}')", (string) $attributes['x-data']);
             $this->assertSame("{ 'soar-floating-has-value': hasValue }", (string) $attributes['x-bind:class']);
         }
+        // Saved values must float even before the host initializes JavaScript.
+        $this->assertStringContainsString('soar-floating-has-value', $fields['name']->getExtraFieldWrapperAttributes()['class']);
+        $this->assertStringNotContainsString('soar-floating-has-value', $fields['description']->getExtraFieldWrapperAttributes()['class']);
         $document = new \DOMDocument;
         $document->loadHTML($component->html(), LIBXML_NOERROR | LIBXML_NOWARNING);
-        $wrappers = (new \DOMXPath($document))->query('//*[@data-field-wrapper and contains(@x-data, "soarFloatingField")]');
+        $wrappers = (new \DOMXPath($document))->query('//*[@data-field-wrapper and contains(@class, "soar-floating-field")]');
         $this->assertCount(3, $wrappers);
         foreach ($wrappers as $wrapper) {
             $this->assertStringNotContainsString('&#039;', $wrapper->getAttribute('x-data'));
@@ -342,8 +386,7 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
             ->assertSet('workbenchData.insert_field', null)
             ->call('submitWorkbenchForm')
             ->assertHasNoFormErrors()
-            ->assertDispatched('analytics-form-submitted', fn ($event, $data) =>
-                $data['requestId'] === 'floating-expression'
+            ->assertDispatched('analytics-form-submitted', fn ($event, $data) => $data['requestId'] === 'floating-expression'
                 && $data['data']['expression'] === '[amount]'
                 && ! isset($data['data']['insert_field'])
             );
@@ -379,8 +422,7 @@ class NativeAnalyticsWorkbenchFormsTest extends TestCase
 
         $component->call('submitWorkbenchForm')
             ->assertHasNoFormErrors()
-            ->assertDispatched('analytics-form-submitted', fn ($event, $data) =>
-                $data['requestId'] === 'floating-repeater'
+            ->assertDispatched('analytics-form-submitted', fn ($event, $data) => $data['requestId'] === 'floating-repeater'
                 && array_values($data['data']['expressions'])[0]['key'] === 'custom_amount'
                 && array_values($data['data']['expressions'])[0]['expression'] === '[amount]'
             );

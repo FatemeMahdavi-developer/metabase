@@ -20,8 +20,11 @@ use App\Models\AnalyticsDashboard;
 use App\Models\AnalyticsReport;
 use App\Models\User;
 use Filament\Facades\Filament;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Form;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\HtmlString;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use PDO;
@@ -449,17 +452,17 @@ class NativeAnalyticsResourcesTest extends TestCase
         $this->assertDatabaseMissing('analytics_reports', ['name' => 'Forbidden copy']);
     }
 
-    private function assertSharedPanelFields(\Filament\Forms\Form $form, array $names, string $html): void
+    private function assertSharedPanelFields(Form $form, array $names, string $html): void
     {
         $fields = $form->getFlatFields(withHidden: true);
         foreach ($names as $name) {
             $field = $fields[$name];
             $attributes = $field->getExtraFieldWrapperAttributes();
             $this->assertStringContainsString('soar-floating-field', $attributes['class'], $name);
-            $this->assertInstanceOf(\Illuminate\Support\HtmlString::class, $attributes['x-data']);
+            $this->assertInstanceOf(HtmlString::class, $attributes['x-data']);
             $this->assertStringContainsString($field->getStatePath(), $attributes['x-data']->toHtml());
             $this->assertSame("{ 'soar-floating-has-value': hasValue }", $attributes['x-bind:class']->toHtml());
-            if ($field instanceof \Filament\Forms\Components\Select) {
+            if ($field instanceof Select) {
                 $this->assertStringContainsString('soar-floating-select', $attributes['class']);
             }
         }
@@ -469,7 +472,8 @@ class NativeAnalyticsResourcesTest extends TestCase
         $wrappers = (new \DOMXPath($document))->query('//*[@data-field-wrapper and contains(@class, "soar-floating-field")]');
         $this->assertGreaterThanOrEqual(count($names), $wrappers->length);
         foreach ($wrappers as $wrapper) {
-            $this->assertStringStartsWith('soarFloatingField(', $wrapper->getAttribute('x-data'));
+            $this->assertStringContainsString('get hasValue()', $wrapper->getAttribute('x-data'));
+            $this->assertStringNotContainsString('soarFloatingField(', $wrapper->getAttribute('x-data'));
             $this->assertSame("{ 'soar-floating-has-value': hasValue }", $wrapper->getAttribute('x-bind:class'));
         }
     }
@@ -516,5 +520,4 @@ class NativeAnalyticsResourcesTest extends TestCase
             }
         }
     }
-
 }

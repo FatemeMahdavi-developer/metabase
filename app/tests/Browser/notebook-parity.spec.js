@@ -354,7 +354,7 @@ test('dragging columns respects dependencies and unrelated edits preserve backsl
     const validation = page.waitForResponse(response => response.url().endsWith('/reports/validate') && response.request().method() === 'POST');
     await expressionRows.nth(2).dragTo(expressionRows.nth(1));
     expect((await validation).status()).toBe(422);
-    await expect(page.locator('.mb-toast.error')).toBeVisible();
+    await expect(page.locator('.fi-no-notification.fi-status-danger').last()).toBeVisible();
     expect(await page.evaluate(() => JSON.stringify(window.analyticsStudio.report.query_definition))).toBe(beforeRejected);
 
     await operation(page, 'expression');

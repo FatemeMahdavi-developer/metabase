@@ -155,7 +155,7 @@ class DrillService
 
         return ['definition' => $definition, 'connection' => $connection, 'owner_id' => $ownerId, 'result' => $result,
             'row' => $row, 'column' => $column, 'value' => $value, 'contexts' => $contexts, 'last' => $last, 'summary' => $summary,
-            'context' => ['column_key' => $column['key'], 'row_index' => $rowIndex, 'kind' => $kind, 'scope_fields' => $scope, 'column_label' => $column['label'], 'label' => $column['label'], ...collect($column)->only(['original_name', 'display_names', 'label_kind'])->all(), 'type' => $column['type'], 'value' => $value, 'result_signature' => $signature, ...isset($context['pagination']) ? ['pagination' => $result['meta']['pagination']] : []]];
+            'context' => ['column_key' => $column['key'], 'row_index' => $rowIndex, 'kind' => $kind, 'scope_fields' => $scope, 'column_label' => $column['label'], 'label' => $column['label'], ...collect($column)->only(['original_name', 'display_names', 'label_kind'])->all(), 'type' => $column['type'], 'value' => $value, 'display_value' => is_scalar($value) ? ($column['display_values'][(string) $value] ?? $value) : $value, 'result_signature' => $signature, ...isset($context['pagination']) ? ['pagination' => $result['meta']['pagination']] : []]];
     }
 
     private function materialize(array $query, AnalyticsConnection $connection, array $filters): array
@@ -257,7 +257,7 @@ class DrillService
         if ($native) {
             $add('underlying', 'underlying', 'نمایش نتیجهٔ SQL به صورت جدول', 'records', ['display' => 'table']);
             foreach ($state['result']['columns'] as $field) {
-                if ($field['type'] === 'text') {
+                if (in_array($field['type'], ['text', 'date'], true)) {
                     $add('breakout:'.rawurlencode($field['key']), 'breakout', 'گروه‌بندی بر اساس '.$field['label'], 'breakout', ['field_key' => $field['key'], 'field_label' => $field['label'], 'display' => 'bar', ...$title($field, 'گروه‌بندی بر اساس ')]);
                 }
             }
@@ -505,7 +505,16 @@ class DrillService
         $query = $state['definition'];
         $driver = $state['connection']->driver;
         $quote = fn ($key) => $this->runner->quote($key, $driver);
-        $source = '('.$query['sql'].') '.$quote('analytics_drill');
+        $calendarSource = $quote('analytics_jalali_calendar');
+        $calendarPrefix = 'WITH '.$calendarSource.' AS (SELECT ';
+        $calendarDeclaration = null;
+        $sourceSql = $query['sql'];
+        if (str_starts_with($sourceSql, $calendarPrefix)
+            && preg_match("/^'[A-Z]+' AS ".preg_quote($quote('starts'), '/').'\\) /', substr($sourceSql, strlen($calendarPrefix)), $calendarMatch)) {
+            $calendarDeclaration = $calendarPrefix.$calendarMatch[0];
+            $sourceSql = substr($sourceSql, strlen($calendarDeclaration));
+        }
+        $source = '('.$sourceSql.') '.$quote('analytics_drill');
         $field = $quote('analytics_drill').'.'.$quote($state['column']['key']);
         $sql = 'SELECT * FROM '.$source;
         switch ($action['type']) {
@@ -519,7 +528,17 @@ class DrillService
                     break;
                 }
                 if (! empty($filter['date_part'])) {
-                    $field = $this->runner->datePartExpression($field, $filter['date_part'], $driver);
+                    $calendar = null;
+                    $field = $this->runner->datePartExpression($field, $filter['date_part'], $driver, function (string $boundaries) use (&$calendar, $calendarSource, $quote): string {
+                        $calendar = $boundaries;
+
+                        return $calendarSource.'.'.$quote('starts');
+                    });
+                    if ($calendar !== null) {
+                        // Keep one calendar CTE across repeated native drill operations.
+                        $calendarDeclaration = $calendarPrefix."'".$calendar."' AS ".$quote('starts').') ';
+                        $sql = 'SELECT '.$quote('analytics_drill').'.* FROM '.$source.' CROSS JOIN '.$calendarSource;
+                    }
                 } elseif ($state['column']['type'] === 'date') {
                     $field = match ($driver) {
                         'sqlite' => "date($field)", 'pgsql' => "CAST($field AS date)", 'clickhouse' => "toDate($field)"
@@ -547,6 +566,9 @@ class DrillService
                 $sql .= ' WHERE '.$predicate;
                 break;
             case 'sort':
+                if ($driver === 'sqlite' && $state['column']['type'] === 'date') {
+                    $field = 'julianday('.$field.')';
+                }
                 $sql .= ' ORDER BY '.$field.' '.strtoupper($action['direction']);
                 break;
             case 'underlying':
@@ -608,7 +630,7 @@ class DrillService
                 $sql = 'SELECT '.$field.' AS '.$quote($state['column']['key']).', COUNT(*) AS '.$quote('drill_count').' FROM '.$source.' GROUP BY '.$field.' ORDER BY '.$field;
                 break;
         }
-        $query['sql'] = $sql;
+        $query['sql'] = ($calendarDeclaration ?? '').$sql;
         $query['limit'] = null;
         $query['limit_explicit'] = false;
 

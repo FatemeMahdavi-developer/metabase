@@ -85,7 +85,7 @@ class AnalyticsDashboardResource extends Resource
                 TextColumn::make('name')->label(__('analytics.resources.columns.dashboard_name'))->alignStart()->extraHeaderAttributes(['class' => 'text-start'])->searchable()->sortable()->icon('heroicon-o-squares-2x2')->description(fn (AnalyticsDashboard $record) => $record->description)->wrap(),
                 TextColumn::make('folder_id')->label(__('analytics.resources.fields.folder'))->formatStateUsing(fn ($state) => AnalyticsFolder::query()->where('id', $state)->value('name') ?? __('analytics.resources.fields.no_folder'))->placeholder(__('analytics.resources.fields.no_folder'))->toggleable(),
                 TextColumn::make('access')->label(__('analytics.resources.columns.access'))->getStateUsing(fn (AnalyticsDashboard $record) => $record->owner_id === static::ownerId() ? __('analytics.resources.roles.owner') : ($record->canEdit(static::ownerId()) ? __('analytics.resources.roles.editor') : __('analytics.resources.roles.viewer')))->badge(),
-                TextColumn::make('updated_at')->label(__('analytics.resources.columns.updated_at'))->since()->sortable(),
+                TextColumn::make('updated_at')->label(__('analytics.resources.columns.updated_at'))->jalaliDate('Y/m/d H:i')->extraCellAttributes(['dir' => 'ltr'])->sortable(),
             ])
             ->filters([static::folderFilter()])
             ->recordUrl(fn (AnalyticsDashboard $record) => AnalyticsDashboardEditor::getUrl(['record' => $record->id]))
@@ -94,7 +94,7 @@ class AnalyticsDashboardResource extends Resource
                 Tables\Actions\Action::make('copy')->label(__('analytics.resources.actions.copy'))->icon('heroicon-o-document-duplicate')->visible(fn (AnalyticsDashboard $record) => $record->owner_id === static::ownerId())
                     ->form([Toggle::make('copy_reports')->label(__('analytics.resources.actions.copy_dashboard_reports'))->default(false)])
                     ->action(function (AnalyticsDashboard $record, array $data, $livewire): void {
-                        $copy = app(PanelActions::class)->copyDashboard($record, $data['copy_reports']);
+                        $copy = app(PanelActions::class)->withoutForm(fn () => app(PanelActions::class)->copyDashboard($record, $data['copy_reports']));
                         $livewire->redirect(AnalyticsDashboardEditor::getUrl(['record' => $copy->id]));
                     }),
                 Tables\Actions\DeleteAction::make()->label(__('analytics.resources.actions.delete'))->using(fn (AnalyticsDashboard $record) => app(PanelActions::class)->withoutForm(fn () => app(PanelActions::class)->deleteDashboard($record))),

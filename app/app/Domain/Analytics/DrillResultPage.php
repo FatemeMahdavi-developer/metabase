@@ -63,9 +63,7 @@ class DrillResultPage
         try {
             if (! $columns) {
                 $probe = $driver->select('SELECT * FROM ('.$baseSql.') '.$quote('analytics_drill_probe').' LIMIT 1', $bindings);
-                foreach ($probe[0] ?? [] as $key => $value) {
-                    $columns[] = MetadataLabels::alias(['key' => $key, 'label' => $key, 'type' => is_bool($value) ? 'boolean' : (is_numeric($value) ? 'number' : 'text')]);
-                }
+                $columns = $this->runner->inferResultColumns($driver, $probe);
             }
             $keys = array_column($columns, 'key');
             $orderingColumns = $executionColumns ?: $columns;
@@ -78,6 +76,9 @@ class DrillResultPage
             $filteredSql = 'SELECT * FROM ('.$baseSql.') '.$alias;
             if ($search !== '' && $columns) {
                 $conditions = [];
+                $dateRange = ReportDates::searchRange($search);
+                $dateOnlyRange = ReportDates::searchRange($search, dateOnly: true);
+                $instantRange = ReportDates::searchRange($search, 'Y-m-d H:i:sP');
                 foreach ($columns as $index => $column) {
                     $name = 'drill_page_search_'.$index;
                     while (array_key_exists($name, $bindings)) {
@@ -90,6 +91,36 @@ class DrillResultPage
                         'pgsql' => 'POSITION(:'.$name.' IN LOWER(CAST('.$field.' AS TEXT))) > 0',
                         default => 'INSTR(LOWER(CAST('.$field.' AS TEXT)), :'.$name.') > 0',
                     };
+                    if ($column['type'] === 'date' && $dateRange !== null) {
+                        $dateName = 'drill_page_date_'.$index;
+                        while (array_key_exists($dateName.'_from', $bindings) || array_key_exists($dateName.'_to', $bindings)
+                            || array_key_exists($dateName.'_instant_from', $bindings) || array_key_exists($dateName.'_instant_to', $bindings)) {
+                            $dateName .= '_';
+                        }
+                        $rawType = strtolower($column['raw_type'] ?? '');
+                        $dateOnly = ! empty($column['grain']) || (bool) preg_match('/^(?:(?:nullable|lowcardinality)\\()*(?:date|date32)\\)*$/D', $rawType);
+                        $withTimezone = $connection->driver === 'pgsql' && (str_contains($rawType, 'with time zone') || $rawType === 'timestamptz');
+                        $range = $dateOnly ? $dateOnlyRange : ($withTimezone ? $instantRange : $dateRange);
+                        $bindings[$dateName.'_from'] = $range[0];
+                        $bindings[$dateName.'_to'] = $range[1];
+                        $from = ':'.$dateName.'_from';
+                        $to = ':'.$dateName.'_to';
+                        $dateField = $field;
+                        if ($connection->driver === 'sqlite') {
+                            $dateField = 'julianday('.$dateField.')';
+                            $from = 'julianday('.$from.')';
+                            $to = 'julianday('.$to.')';
+                            if (! $dateOnly && config('app.timezone') !== 'UTC') {
+                                $bindings[$dateName.'_instant_from'] = $instantRange[0];
+                                $bindings[$dateName.'_instant_to'] = $instantRange[1];
+                                $hasTimezone = "(UPPER(SUBSTR($field, -1)) = 'Z' OR INSTR(SUBSTR($field, 12), '+') > 0 OR INSTR(SUBSTR($field, 12), '-') > 0)";
+                                $from = '(CASE WHEN '.$hasTimezone.' THEN julianday(:'.$dateName.'_instant_from) ELSE '.$from.' END)';
+                                $to = '(CASE WHEN '.$hasTimezone.' THEN julianday(:'.$dateName.'_instant_to) ELSE '.$to.' END)';
+                            }
+
+                        }
+                        $conditions[] = '('.$dateField.' >= '.$from.' AND '.$dateField.' < '.$to.')';
+                    }
                 }
                 // Literal substring matching keeps %, _ and quotes as data.
                 $filteredSql .= ' WHERE ('.implode(' OR ', $conditions).')';
@@ -116,6 +147,8 @@ class DrillResultPage
                 $column = $orderingColumns[array_search($key, $orderingKeys, true)];
                 if ($column['type'] === 'text') {
                     $field = $connection->driver === 'clickhouse' ? 'toString('.$field.')' : 'CAST('.$field.' AS TEXT)';
+                } elseif ($column['type'] === 'date' && $connection->driver === 'sqlite') {
+                    $field = 'julianday('.$field.')';
                 }
                 $sortSql[] = $field.' '.strtoupper($direction);
             }
@@ -137,12 +170,11 @@ class DrillResultPage
         }
         unset($row);
 
-        return ['columns' => $columns, 'rows' => $rows, 'sql' => $sql, 'meta' => [
+        return ReportDates::decorate(['columns' => $columns, 'rows' => $rows, 'sql' => $sql, 'meta' => [
             'cached' => false, 'row_count' => count($rows), 'limit' => $size,
             'query_limit' => $queryLimit, 'truncated' => false,
             'duration_ms' => round((microtime(true) - $started) * 1000),
-            'result_signature' => hash('sha256', json_encode([$columns, $rows])),
             'pagination' => ['page' => $page, 'page_size' => $size, 'total' => $total, 'search' => $search, 'sort' => $sort],
-        ]];
+        ]]);
     }
 }

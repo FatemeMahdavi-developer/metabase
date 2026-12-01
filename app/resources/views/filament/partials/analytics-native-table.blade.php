@@ -12,6 +12,10 @@
                 <x-slot name="header">
                     <x-filament-tables::header-cell name="placeholder" :sort-direction="null"> </x-filament-tables::header-cell>
                 </x-slot>
+                {{-- Keep a body for host views that omit an empty default slot. --}}
+                <x-filament-tables::row>
+                    <x-filament-tables::cell> </x-filament-tables::cell>
+                </x-filament-tables::row>
             </x-filament-tables::table>
             <x-filament-tables::empty-state
                 class="mb-table-empty"
@@ -59,14 +63,16 @@
     // The inert prototype exposes all controls; the client supplies the result counts.
     $paginationPrototype = (new \Illuminate\Pagination\LengthAwarePaginator(range(1, 25), 200, 25, 2))->onEachSide(0);
 @endphp
-<template id="analytics-native-table-pagination">
+<template
+    id="analytics-native-table-pagination"
+    data-overview-template="{{ trans_choice('filament::components/pagination.overview', 2, ['first' => '{first}', 'last' => '{last}', 'total' => '{total}']) }}"
+    data-number-locale="{{ \Illuminate\Support\Number::defaultLocale() }}"
+    data-page-size-label="{{ __('filament::components/pagination.fields.records_per_page.label') }}"
+>
     <x-filament::pagination
         :paginator="$paginationPrototype"
         :page-options="[10, 25, 50, 100]"
         class="fi-ta-pagination mb-table-pagination px-3 py-3 sm:px-6"
-        :data-overview-template="trans_choice('filament::components/pagination.overview', 2, ['first' => '{first}', 'last' => '{last}', 'total' => '{total}'])"
-        :data-number-locale="\Illuminate\Support\Number::defaultLocale()"
-        :data-page-size-label="__('filament::components/pagination.fields.records_per_page.label')"
     />
 </template>
 

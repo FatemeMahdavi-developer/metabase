@@ -1,8 +1,9 @@
 import { analyticsPalette } from './theme';
+import { columnValueText } from './result-values';
 
 export const validChartColor = value => typeof value === 'string' && /^#[a-f\d]{6}$/i.test(value);
 export const chartSeriesKey = (kind, column, value, metric) => JSON.stringify(metric === undefined ? [kind, column, value ?? null] : [kind, column, value ?? null, metric]);
-export const chartCategoryLabel = (value, column = {}) => value == null ? 'خالی' : value === '' ? 'متن تهی' : column.type === 'boolean' ? [true, 1, '1', 'true'].includes(value) ? 'بله' : 'خیر' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+export const chartCategoryLabel = (value, column = {}) => value == null ? 'خالی' : value === '' ? 'متن تهی' : columnValueText(column, value);
 export const sanitizeSeriesColors = colors => Object.fromEntries(Object.entries(colors || {}).filter(([, value]) => validChartColor(value)).slice(0, 12000));
 
 export function hasCustomChartColor(settings = {}) {

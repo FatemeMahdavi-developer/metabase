@@ -73,11 +73,11 @@ class RelativeDateQueryTest extends TestCase
         $report = AnalyticsReport::findOrFail($saved['id']);
         $this->getJson('/analytics/api/reports/'.$report->id)->assertOk()->assertJsonPath('query_definition.filters.0', $clause);
         $response = $this->postJson('/analytics/api/reports/'.$report->id.'/query')->assertOk();
-        $this->assertSame([1, 2, 3], array_column($response->json('rows'), 'id'));
-        $this->assertSame([1.0, 2.0, 3.0], array_column(app(ReportRunner::class)->run($report->query_definition, $this->owner->id)['rows'], 'id'));
+        $this->assertSame([1, 2], array_column($response->json('rows'), 'id'));
+        $this->assertSame([1.0, 2.0], array_column(app(ReportRunner::class)->run($report->query_definition, $this->owner->id)['rows'], 'id'));
         CarbonImmutable::setTestNow('2026-03-15 12:00:00 UTC');
         $result = app(ReportRunner::class)->run($report->fresh()->query_definition, $this->owner->id);
-        $this->assertSame([4.0, 5.0], array_column($result['rows'], 'id'));
+        $this->assertSame([3.0, 4.0], array_column($result['rows'], 'id'));
         $this->assertFalse($result['meta']['cached']);
         $this->assertSame($clause, $report->fresh()->query_definition['filters'][0]);
     }
@@ -87,20 +87,20 @@ class RelativeDateQueryTest extends TestCase
         CarbonImmutable::setTestNow('2026-02-15 12:00:00 UTC');
         $runner = app(ReportRunner::class);
         $query = $this->query(['filters' => [$this->clause(['operator' => 'not_between'])]]);
-        $this->assertSame([4.0, 5.0, 6.0, 7.0], array_column($runner->run($query, $this->owner->id)['rows'], 'id'));
+        $this->assertSame([3.0, 4.0, 5.0, 6.0, 7.0], array_column($runner->run($query, $this->owner->id)['rows'], 'id'));
         $stage = ['mode' => 'rows', 'metrics' => [], 'dimensions' => [], 'filters' => [$this->clause()], 'sort' => [['key' => 'id', 'direction' => 'asc']], 'columns' => ['id', 'happened_at'], 'limit' => null, 'limit_explicit' => false];
         $query = $this->query(['stages' => [$stage]]);
         $validated = $runner->validate($query, $this->owner->id);
         $this->assertSame($this->relative(), $validated['stages'][0]['filters'][0]['relative_date']);
         $this->assertNull($validated['stages'][0]['filters'][0]['value']);
-        $this->assertSame([1.0, 2.0, 3.0], array_column($runner->run($validated, $this->owner->id)['rows'], 'id'));
+        $this->assertSame([1.0, 2.0], array_column($runner->run($validated, $this->owner->id)['rows'], 'id'));
         CarbonImmutable::setTestNow('2026-03-15 12:00:00 UTC');
-        $this->assertSame([4.0, 5.0], array_column($runner->run($validated, $this->owner->id)['rows'], 'id'));
+        $this->assertSame([3.0, 4.0], array_column($runner->run($validated, $this->owner->id)['rows'], 'id'));
         foreach (['pgsql' => 'CAST("t0"."happened_at" AS date)', 'clickhouse' => 'toDate(`t0`.`happened_at`)'] as $driver => $dateSql) {
             $connection = clone $this->connection;
             $connection->driver = $driver;
             $compiled = $runner->compile($runner->validate($this->query(['filters' => [$this->clause()]]), $this->owner->id), $connection);
-            $this->assertSame(['p0' => '2026-02-01', 'p1' => '2026-02-28'], $compiled['bindings']);
+            $this->assertSame(['p0' => '2026-01-21', 'p1' => '2026-02-19'], $compiled['bindings']);
             $this->assertStringContainsString($dateSql, $compiled['sql']);
         }
     }
@@ -110,10 +110,10 @@ class RelativeDateQueryTest extends TestCase
         config(['app.timezone' => 'America/Los_Angeles']);
         CarbonImmutable::setTestNow('2026-03-01 01:00:00 UTC');
         $relative = $this->relative(['direction' => 'current']);
-        $this->assertSame(['2026-02-01', '2026-02-28'], app(DateFilterRange::class)->relativeRange($relative));
-        $this->assertSame(['2026-02-01', '2026-02-28', false], app(DashboardStore::class)->dateParameterRange(['kind' => 'relative_date', ...$relative]));
+        $this->assertSame(['2026-02-20', '2026-03-20'], app(DateFilterRange::class)->relativeRange($relative));
+        $this->assertSame(['2026-02-20', '2026-03-20', false], app(DashboardStore::class)->dateParameterRange(['kind' => 'relative_date', ...$relative]));
         $result = app(ReportRunner::class)->run($this->query(['filters' => [$this->clause(['relative_date' => $relative])]]), $this->owner->id);
-        $this->assertSame([4.0, 5.0], array_column($result['rows'], 'id'));
+        $this->assertSame([5.0, 6.0, 7.0], array_column($result['rows'], 'id'));
     }
 
     public function test_relative_date_rejects_inapplicable_fields_operators_fixed_values_and_unbounded_properties(): void
@@ -129,7 +129,7 @@ class RelativeDateQueryTest extends TestCase
         $service = app(DrillService::class);
         $input = ['operator' => 'between', 'value' => null, 'relative_date' => $this->relative()];
         $result = $service->apply($this->query(), $this->owner->id, ['column_key' => 'happened_at', 'row_index' => null], 'filter:custom', [], $input);
-        $this->assertSame([1.0, 2.0, 3.0], array_column($result['result']['rows'], 'id'));
+        $this->assertSame([1.0, 2.0], array_column($result['result']['rows'], 'id'));
         $this->assertSame($this->clause(), $result['query_definition']['filters'][0]);
         $query = $this->query(['mode' => 'native', 'sql' => 'SELECT id,happened_at FROM records ORDER BY id', 'parameters' => []]);
         try {

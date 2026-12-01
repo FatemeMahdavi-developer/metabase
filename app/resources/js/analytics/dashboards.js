@@ -1,7 +1,36 @@
 import { GridStack } from 'gridstack';
+import { resultCsv } from './export-csv';
 import { e, copy, uid, icon, button, iconButton, markdown, tableHtml } from "./ui";
 
 export const dashboardMethods = {
+
+    async exportCardFile(widgetKey) {
+        if (this.editing || !this.dashboard) return;
+        const dashboardId = this.dashboard.id;
+        const widget = this.dashboard.widgets.find(row => row.key === widgetKey && row.type === 'report');
+        if (!widget) throw new Error('گزارش انتخاب‌شده در داشبورد وجود ندارد.');
+        const name = widget.settings.title || this.dashboardReport(widget.report_id)?.name || 'report';
+        return this.nativeForm('dashboard_export', {}, { widget_key: widget.key }, async ({ grant }) => {
+            if (this.destroyed || this.view !== 'dashboard' || this.dashboard.id !== dashboardId) return;
+            const result = this.results.get(widgetKey);
+            if (!result) throw new Error('نتیجه هنوز آماده نیست.');
+            const response = await fetch(`${this.api}/dashboards/${dashboardId}/export/csv`, {
+                method: 'POST', credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': this.token },
+                body: JSON.stringify({ grant, csv: resultCsv(result), widget_key: widget.key }),
+            });
+            if (!response.ok) {
+                const error = await response.json().catch(() => ({}));
+                throw new Error(error.message || 'دریافت خروجی انجام نشد. دوباره رمز را وارد کنید.');
+            }
+            const url = URL.createObjectURL(await response.blob());
+            const link = document.createElement('a');
+            link.href = url; link.download = name.replace(/[\\/:*?"<>|]/g, '-') + '.csv';
+            document.body.append(link); link.click(); link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            if (result.meta?.truncated) this.toast(`فایل شامل ${result.meta.limit} ردیف نمایش‌داده‌شده است.`);
+        });
+    },
 
 async openDashboard(target, navigation = null) {
         if (this.dirty) { this.confirm('تغییرات ذخیره‌نشده', 'تغییرات ذخیره نشده کنار گذاشته شود؟', async () => { this.dirty = false; await this.openDashboard(target, navigation); }); return false; }
@@ -34,7 +63,7 @@ async openDashboard(target, navigation = null) {
 
     cardHtml(widget) {
         const report = this.dashboardReport(widget.report_id); const title = widget.settings.title || report?.name || ({ text: 'متن', heading: 'عنوان', link: 'لینک' })[widget.type];
-        return `<div class="grid-stack-item" gs-id="${e(widget.key)}" gs-x="${widget.x}" gs-y="${widget.y}" gs-w="${widget.w}" gs-h="${widget.h}" gs-min-w="2" gs-min-h="2"><article class="grid-stack-item-content mb-card" data-widget="${e(widget.key)}"><header class="mb-card-header"><span class="mb-card-title">${e(title)}</span><div class="mb-card-tools">${this.editing ? iconButton('settings', 'تنظیم کارت', 'cardSettings', `data-key="${e(widget.key)}"`) + iconButton('copy', 'کپی کارت', 'duplicateCard', `data-key="${e(widget.key)}"`) + iconButton('trash', 'حذف کارت', 'removeCard', `data-key="${e(widget.key)}"`) : widget.type === 'report' ? iconButton('download', 'خروجی کارت', 'exportCard', `data-key="${e(widget.key)}"`) + iconButton('refresh', 'تازه‌سازی کارت', 'refreshCard', `data-key="${e(widget.key)}"`) : ''}</div></header><div class="mb-card-body">${widget.type === 'report' ? '<div class="mb-loading">در حال خواندن داده…</div>' : widget.type === 'link' ? `<a class="mb-btn" href="${/^https?:\/\//i.test(widget.content) ? e(widget.content) : '#'}" target="_blank" rel="noopener noreferrer">${icon('link')}${e(widget.settings.title || widget.content)}</a>` : `<div class="mb-markdown">${markdown(widget.content)}</div>`}</div></article></div>`;
+        return `<div class="grid-stack-item" gs-id="${e(widget.key)}" gs-x="${widget.x}" gs-y="${widget.y}" gs-w="${widget.w}" gs-h="${widget.h}" gs-min-w="2" gs-min-h="2"><article class="grid-stack-item-content mb-card" data-widget="${e(widget.key)}"><header class="mb-card-header"><span class="mb-card-title">${e(title)}</span><div class="mb-card-tools">${this.editing ? iconButton('settings', 'تنظیم کارت', 'cardSettings', `data-key="${e(widget.key)}"`) + iconButton('copy', 'کپی کارت', 'duplicateCard', `data-key="${e(widget.key)}"`) + iconButton('trash', 'حذف کارت', 'removeCard', `data-key="${e(widget.key)}"`) : widget.type === 'report' ? iconButton('download', 'خروجی گزارش با رمز', 'exportCard', `data-key="${e(widget.key)}"`) + iconButton('refresh', 'تازه‌سازی کارت', 'refreshCard', `data-key="${e(widget.key)}"`) : ''}</div></header><div class="mb-card-body">${widget.type === 'report' ? '<div class="mb-loading"></div>' : widget.type === 'link' ? `<a class="mb-btn" href="${/^https?:\/\//i.test(widget.content) ? e(widget.content) : '#'}" target="_blank" rel="noopener noreferrer">${icon('link')}${e(widget.settings.title || widget.content)}</a>` : `<div class="mb-markdown">${markdown(widget.content)}</div>`}</div></article></div>`;
     },
     mountDashboard() {
         const epoch = this.epoch;
@@ -102,7 +131,7 @@ removeDashboardFilter() { const key = this.filterDraft.key; this.dashboard.filte
     resetFilters() { this.filterValues = Object.fromEntries(this.dashboard.filters.map(filter => [filter.key, copy(filter.default_value)])); this.applyFilters(); },
     refreshDashboard() { this.nextRefresh = true; this.render(); },
     refreshCard(target) { const widget = this.dashboard.widgets.find(row => row.key === target.dataset.key); this.loadCard(widget, true); },
-    exportCard(target) { const widget = this.dashboard.widgets.find(row => row.key === target.dataset.key); const result = this.results.get(widget.key); if (!result) throw new Error('نتیجه هنوز آماده نیست.'); this.exportResult(result, widget.settings.title || this.dashboardReport(widget.report_id).name); },
+    exportCard(target) { return this.exportCardFile(target.dataset.key); },
     toggleFullscreen() { this.fullscreen = !this.fullscreen; this.render(); },
     async cardClicked(widget, row) {
         if (this.editing) return; const click = widget.click_behavior || { type: 'details' }; const value = row[click.column || Object.keys(row)[0]];
@@ -114,7 +143,7 @@ removeDashboardFilter() { const key = this.filterDraft.key; this.dashboard.filte
         } catch (error) { this.toast(error.message, true); }
     },
     exportDetails() { this.exportResult(this.detailResult, 'details'); },
-    async showRevisions() { const revisions = await this.request(`dashboards/${this.dashboard.id}/revisions`); this.modal('تاریخچهٔ داشبورد', revisions.map(revision => `<div class="mb-list-row"><div class="mb-grow"><strong>نسخهٔ ${revision.version}</strong><p class="mb-help">${e(revision.created_at)}</p></div>${button('بازیابی', 'restoreRevision', 'small', `data-id="${revision.id}"`)}</div>`).join('')); },
+    async showRevisions() { const revisions = await this.request(`dashboards/${this.dashboard.id}/revisions`); this.modal('تاریخچهٔ داشبورد', revisions.map(revision => `<div class="mb-list-row"><div class="mb-grow"><strong>نسخهٔ ${revision.version}</strong><p class="mb-help" dir="ltr">${e(revision.created_at_display)}</p></div>${button('بازیابی', 'restoreRevision', 'small', `data-id="${revision.id}"`)}</div>`).join('')); },
     async restoreRevision(target) { await this.request(`dashboards/${this.dashboard.id}/revisions/${target.dataset.id}/restore`, 'POST', { version: this.dashboard.version }); this.closeModal(); await this.openDashboard({ dataset: { id: this.dashboard.id } }); this.toast('نسخه بازیابی شد.'); },
 
     async saveDashboardCopy() { const result = await this.request(`dashboards/${this.dashboard.id}/copy`, 'POST', { copy_reports: this.form().has('copy_reports') }); this.closeModal(); await this.refreshLibrary(); await this.openDashboard({ dataset: { id: result.id } }); },

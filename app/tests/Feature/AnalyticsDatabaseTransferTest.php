@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Domain\Analytics\PostgresReportingAccess;
 use Illuminate\Bus\BatchFactory;
 use Illuminate\Bus\DatabaseBatchRepository;
 use Illuminate\Bus\PendingBatch;
 use Illuminate\Cache\DatabaseStore;
+use Illuminate\Database\Connection;
 use Illuminate\Database\PostgresConnection;
 use Illuminate\Database\SQLiteConnection;
 use Illuminate\Support\Facades\DB;
@@ -41,6 +43,21 @@ class AnalyticsDatabaseTransferTest extends TestCase
             $pdo->exec('PRAGMA foreign_keys = ON');
 
             return $this->target = new TransferPostgresRecordingConnection($pdo, $config['database'], '', $config);
+        });
+
+        // This transfer double stores real rows in SQLite and cannot run role
+        // DDL. Keep normal migration history; real PostgreSQL role provisioning
+        // is covered separately by the opt-in PostgresReportingAccessTest suite.
+        $this->app->instance(PostgresReportingAccess::class, new class extends PostgresReportingAccess
+        {
+            public function provision(Connection $connection, string $role, string $password, array $excludedTables): void
+            {
+                if ($connection instanceof TransferPostgresRecordingConnection) {
+                    return;
+                }
+
+                parent::provision($connection, $role, $password, $excludedTables);
+            }
         });
 
         foreach (['transfer_source', 'transfer_target'] as $name) {

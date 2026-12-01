@@ -7022,6 +7022,16 @@ body:not(:has(.fi-simple-layout)):not(:has(.glass-form)):not(:has([data-soar-aut
     --cm-relation-add: #d5b9ff;
 }
 
+/* Contained form tabs use the shared modal surface in dark mode. */
+.dark :is(
+    [wire\:key$=".actions.create.modal"],
+    [wire\:key$=".actions.edit.modal"],
+    [wire\:key$=".actions.credential.modal"],
+    .soar-form-modal
+) > .fi-modal-window :is(.fi-fo-tabs.fi-contained, .fi-fo-tabs > nav.fi-tabs) {
+    background: var(--cm-bg, #000000) !important;
+}
+
 .dark :is([wire\:key$=".actions.create.modal"], [wire\:key$=".actions.edit.modal"], [wire\:key$=".actions.credential.modal"]) > .fi-modal-window,
 .dark :is([wire\:key$=".actions.create.modal"], [wire\:key$=".actions.edit.modal"], [wire\:key$=".actions.credential.modal"]) > .fi-modal-window > :is(.fi-modal-header, .fi-modal-content, .fi-modal-footer) {
     background: #000000 !important;

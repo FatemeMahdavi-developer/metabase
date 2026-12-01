@@ -4,6 +4,9 @@ namespace Tests\Feature;
 
 use App\Domain\Analytics\Drivers\ConnectionManager;
 use App\Models\AnalyticsConnection;
+use App\Models\AnalyticsDashboard;
+use App\Models\AnalyticsDashboardWidget;
+use App\Models\AnalyticsReport;
 use App\Models\User;
 use Database\Seeders\AnalyticsPostgresSeeder;
 use Filament\Facades\Filament;
@@ -54,6 +57,7 @@ class AnalyticsPostgresSeederTest extends TestCase
         Filament::setCurrentPanel(null);
         $this->owner = User::factory()->create();
         $this->setProfile($this->profile);
+        config(['analytics.reporting.role' => 'soar_reporting_test', 'analytics.reporting.password' => 'reporting-only-secret']);
     }
 
     private function setProfile(array $profile): void
@@ -82,6 +86,8 @@ class AnalyticsPostgresSeederTest extends TestCase
             $this->assertNotEmpty($exception->errors());
             $this->assertStringNotContainsString('seed-only-secret', $exception->getMessage());
             $this->assertStringNotContainsString('url-only-secret', $exception->getMessage());
+            $this->assertStringNotContainsString('reporting-only-secret', $exception->getMessage());
+            $this->assertStringNotContainsString('admin-profile-secret', $exception->getMessage());
 
             return $exception;
         }
@@ -106,7 +112,8 @@ class AnalyticsPostgresSeederTest extends TestCase
             $this->assertSame('pgsql', $connection->driver);
             $this->assertSame('db', $connection->configuration['host']);
             $this->assertSame('soar_app', $connection->configuration['database']);
-            $this->assertSame('seed-only-secret', $connection->configuration['password']);
+            $this->assertSame('soar_reporting_test', $connection->configuration['username']);
+            $this->assertSame('reporting-only-secret', $connection->configuration['password']);
             $this->assertSame($transactionLevel, DB::connection()->transactionLevel());
 
             return true;
@@ -122,6 +129,11 @@ class AnalyticsPostgresSeederTest extends TestCase
         $this->assertNotNull($connection->synced_at);
         $this->assertSame('prefer', $connection->configuration['sslmode']);
         $this->assertSame(5432, (int) $connection->configuration['port']);
+        $this->assertSame('soar_reporting_test', $connection->configuration['username']);
+        $this->assertSame('reporting-only-secret', $connection->configuration['password']);
+        $this->assertStringNotContainsString('reporting-only-secret', $connection->getRawOriginal('configuration'));
+        $this->assertStringNotContainsString('reporting-only-secret', json_encode($connection->publicData()));
+        $this->assertSame($this->profile, config('database.connections.pgsql'));
         $this->assertStringNotContainsString('seed-only-secret', $connection->getRawOriginal('configuration'));
         $this->assertStringNotContainsString('seed-only-secret', json_encode($connection->publicData()));
         $this->assertInstanceOf(\Closure::class, DB::connection('pgsql')->getRawPdo(), 'Reading Laravel configuration must not open a PostgreSQL PDO.');
@@ -144,8 +156,10 @@ class AnalyticsPostgresSeederTest extends TestCase
         $configuration = AnalyticsConnection::sole()->configuration;
         $this->assertSame('source_db', $configuration['host']);
         $this->assertSame('soar_app', $configuration['database']);
-        $this->assertSame('url-reader', $configuration['username']);
-        $this->assertSame('url-only-secret', $configuration['password']);
+        $this->assertSame('soar_reporting_test', $configuration['username']);
+        $this->assertSame('reporting-only-secret', $configuration['password']);
+        $this->assertSame('url-reader', DB::connection('pgsql')->getConfig('username'));
+        $this->assertSame('url-only-secret', DB::connection('pgsql')->getConfig('password'));
         $this->assertSame(5544, (int) $configuration['port']);
         $this->assertSame('require', $configuration['sslmode']);
         $this->assertArrayNotHasKey('url', $configuration);
@@ -155,9 +169,18 @@ class AnalyticsPostgresSeederTest extends TestCase
         $this->assertOnlyConnectionArtifacts(1);
     }
 
-    public function test_rerun_preserves_edited_credentials_names_and_metadata_and_refreshes_catalog(): void
+    public function test_rerun_preserves_edited_credentials_endpoint_name_and_metadata(): void
     {
-        $this->manager()->shouldReceive('catalog')->twice()->andReturn($this->catalog, [...$this->catalog, [
+        $syncCount = 0;
+        $this->manager()->shouldReceive('catalog')->twice()->withArgs(function (AnalyticsConnection $connection) use (&$syncCount) {
+            if (++$syncCount === 2) {
+                $this->assertSame('edited-db', $connection->configuration['host']);
+                $this->assertSame('edited-reader', $connection->configuration['username']);
+                $this->assertSame('user-edited-secret', $connection->configuration['password']);
+            }
+
+            return true;
+        })->andReturn($this->catalog, [...$this->catalog, [
             'key' => 'public.audit_log', 'name' => 'audit_log', 'schema' => 'public', 'kind' => 'view', 'fields' => [],
         ]]);
         $this->runSeeder();
@@ -171,8 +194,10 @@ class AnalyticsPostgresSeederTest extends TestCase
             'configuration' => $customConfiguration,
             'metadata' => [...$connection->metadata, 'custom' => ['keep' => true]],
         ]);
-        $this->setProfile(array_replace($this->profile, ['password' => 'rotated-profile-secret']));
-        $firstSync = $connection->refresh()->synced_at;
+        $encryptedConfiguration = $connection->refresh()->getRawOriginal('configuration');
+        $this->setProfile(array_replace($this->profile, ['host' => 'https://changed-profile.invalid', 'port' => 70000, 'password' => 'rotated-profile-secret']));
+        config(['analytics.reporting.role' => 'rotated_reporting_role', 'analytics.reporting.password' => 'rotated-reporting-secret']);
+        $firstSync = $connection->synced_at;
         $this->travel(1)->minute();
 
         $this->runSeeder();
@@ -181,22 +206,28 @@ class AnalyticsPostgresSeederTest extends TestCase
         $this->assertSame($id, $connection->id);
         $this->assertSame('My renamed production source', $connection->name);
         $this->assertSame($customConfiguration, $connection->configuration);
+        $this->assertSame($encryptedConfiguration, $connection->getRawOriginal('configuration'));
         $this->assertSame(['keep' => true], $connection->metadata['custom']);
         $this->assertCount(2, $connection->catalog);
         $this->assertTrue($connection->synced_at->greaterThan($firstSync));
         $this->assertOnlyConnectionArtifacts(1);
     }
 
-    public function test_matching_existing_source_is_linked_without_overwriting_its_configuration(): void
+    public function test_matching_existing_source_is_reused_without_replacing_its_configuration_when_sync_is_false(): void
     {
         $existingConfiguration = array_diff_key($this->profile, array_flip(['driver', 'prefix', 'charset', 'search_path']));
         $existingConfiguration['password'] = 'existing-form-password';
         $connection = AnalyticsConnection::create([
             'owner_id' => $this->owner->id, 'name' => 'Existing form source', 'driver' => 'pgsql',
             'configuration' => $existingConfiguration, 'metadata' => ['custom' => 'preserved'],
+            'catalog' => [['key' => 'public.users', 'fields' => []]],
+            'synced_at' => '2026-10-01 09:00:00',
         ]);
+        $before = $connection->refresh()->getRawOriginal();
         $this->options['sync'] = false;
-        $this->manager()->shouldNotReceive('catalog');
+        $manager = $this->manager();
+        $manager->shouldNotReceive('catalog');
+        $manager->shouldNotReceive('driver');
 
         $this->runSeeder();
 
@@ -204,8 +235,11 @@ class AnalyticsPostgresSeederTest extends TestCase
         $this->assertSame($connection->id, AnalyticsConnection::sole()->id);
         $this->assertSame('Existing form source', $connection->name);
         $this->assertSame($existingConfiguration, $connection->configuration);
+        $this->assertSame($before['configuration'], $connection->getRawOriginal('configuration'));
         $this->assertSame('preserved', $connection->metadata['custom']);
         $this->assertSame('pgsql', $connection->metadata['_postgres_seed_profile']);
+        $this->assertSame($before['catalog'], $connection->getRawOriginal('catalog'));
+        $this->assertSame($before['synced_at'], $connection->getRawOriginal('synced_at'));
         $this->assertOnlyConnectionArtifacts(1);
     }
 
@@ -304,6 +338,266 @@ class AnalyticsPostgresSeederTest extends TestCase
 
         $this->assertArrayHasKey('laravel_connection', $exception->errors());
         $this->assertOnlyConnectionArtifacts(0);
+    }
+
+    public function test_fresh_source_never_stores_the_application_admin_credentials_or_changes_the_profile(): void
+    {
+        $this->setProfile(array_replace($this->profile, [
+            'username' => 'application_admin',
+            'password' => 'admin-profile-secret',
+        ]));
+        $profileBefore = config('database.connections.pgsql');
+        $this->options['sync'] = false;
+        $this->manager()->shouldNotReceive('catalog');
+
+        $this->runSeeder();
+
+        $source = AnalyticsConnection::sole();
+        $this->assertSame('soar_reporting_test', $source->configuration['username']);
+        $this->assertSame('reporting-only-secret', $source->configuration['password']);
+        $this->assertStringNotContainsString('application_admin', json_encode($source->configuration));
+        $this->assertStringNotContainsString('admin-profile-secret', json_encode($source->configuration));
+        $this->assertSame($profileBefore, config('database.connections.pgsql'));
+        $this->assertSame('application_admin', DB::connection('pgsql')->getConfig('username'));
+        $this->assertSame('admin-profile-secret', DB::connection('pgsql')->getConfig('password'));
+        $this->assertInstanceOf(\Closure::class, DB::connection('pgsql')->getRawPdo());
+        $this->assertOnlyConnectionArtifacts(1);
+    }
+
+    public function test_missing_or_invalid_reporting_credentials_never_fall_back_to_the_application_account(): void
+    {
+        $this->options['sync'] = false;
+        $this->manager()->shouldNotReceive('catalog');
+        $profileBefore = config('database.connections.pgsql');
+
+        foreach ([
+            [null, 'reporting-only-secret', 'reporting_role'],
+            ['', 'reporting-only-secret', 'reporting_role'],
+            [str_repeat('r', 64), 'reporting-only-secret', 'reporting_role'],
+            ["invalid\0role", 'reporting-only-secret', 'reporting_role'],
+            ['soar_reporting_test', null, 'reporting_password'],
+            ['soar_reporting_test', '', 'reporting_password'],
+            ['soar_reporting_test', "invalid\0password", 'reporting_password'],
+        ] as [$role, $password, $errorKey]) {
+            config(['analytics.reporting.role' => $role, 'analytics.reporting.password' => $password]);
+
+            $exception = $this->invalidSeeder();
+
+            $this->assertArrayHasKey($errorKey, $exception->errors());
+            $this->assertOnlyConnectionArtifacts(0);
+            $this->assertSame($profileBefore, config('database.connections.pgsql'));
+            $this->assertInstanceOf(\Closure::class, DB::connection('pgsql')->getRawPdo());
+        }
+    }
+
+    public function test_invalid_endpoint_still_rejects_a_new_source_without_network_or_database_artifacts(): void
+    {
+        $this->manager()->shouldNotReceive('catalog');
+
+        foreach (['https://invalid-host', ['db-primary', 'db-replica']] as $host) {
+            $this->setProfile(array_replace($this->profile, ['host' => $host]));
+
+            $exception = $this->invalidSeeder();
+
+            $this->assertArrayHasKey('host', $exception->errors());
+            $this->assertOnlyConnectionArtifacts(0);
+        }
+    }
+
+    public function test_marked_existing_source_with_current_credentials_ignores_host_lists_in_a_changed_profile(): void
+    {
+        $connection = AnalyticsConnection::create([
+            'owner_id' => $this->owner->id,
+            'name' => 'Existing marked source',
+            'driver' => 'pgsql',
+            'configuration' => [
+                'host' => 'saved-working-db',
+                'port' => 5432,
+                'database' => 'saved_database',
+                'username' => 'soar_reporting_test',
+                'password' => 'reporting-only-secret',
+                'sslmode' => 'prefer',
+            ],
+            'metadata' => ['_postgres_seed_profile' => 'pgsql', 'custom' => ['keep' => true]],
+            'catalog' => $this->catalog,
+            'synced_at' => '2026-10-01 09:00:00',
+        ]);
+        $before = $connection->refresh()->getRawOriginal();
+        $this->setProfile(array_replace($this->profile, ['host' => ['db-primary', 'db-replica']]));
+        $this->options['sync'] = false;
+        $this->manager()->shouldNotReceive('catalog');
+
+        $this->runSeeder();
+
+        $this->assertSame($before, AnalyticsConnection::sole()->getRawOriginal());
+        $this->assertSame(['db-primary', 'db-replica'], config('database.connections.pgsql.host'));
+        $this->assertInstanceOf(\Closure::class, DB::connection('pgsql')->getRawPdo());
+        $this->assertOnlyConnectionArtifacts(1);
+    }
+
+    public function test_rerun_preserves_deployed_report_queries_versions_timestamps_and_connection_identifiers(): void
+    {
+        $this->options['sync'] = false;
+        $manager = $this->manager();
+        $this->runSeeder();
+        $connection = AnalyticsConnection::sole();
+        $connection->update([
+            'name' => 'Existing deployed report source',
+            'configuration' => array_replace($connection->configuration, [
+                'host' => 'deployed-db',
+                'username' => 'deployed_report_reader',
+                'password' => 'deployed-reader-secret',
+            ]),
+            'catalog' => [...$this->catalog, ['key' => 'public.users', 'fields' => []]],
+            'synced_at' => '2026-10-01 09:00:00',
+            'metadata' => [...$connection->metadata, 'custom' => ['preserve' => true]],
+        ]);
+        $query = [
+            'connection_id' => $connection->id,
+            'source' => 'public.incidents',
+            'mode' => 'aggregate',
+            'metrics' => [['key' => 'incidents', 'function' => 'count', 'field' => null]],
+            'dimensions' => [['field' => 'severity', 'grain' => null]],
+            'filters' => [['field' => 'severity', 'operator' => 'neq', 'value' => 'resolved']],
+            'sort' => [['key' => 'incidents', 'direction' => 'desc']],
+            'joins' => [],
+            'expressions' => [],
+            'limit' => 100,
+        ];
+        $report = AnalyticsReport::create([
+            'owner_id' => $this->owner->id,
+            'name' => 'Deployed incidents by severity',
+            'description' => 'Existing deployed report must survive source seeding.',
+            'query_definition' => $query,
+            'display' => 'bar',
+            'visualization_settings' => ['legend' => false, 'decimals' => 0],
+            'version' => 7,
+            'created_at' => '2026-10-01 09:00:00',
+            'updated_at' => '2026-10-02 10:00:00',
+        ]);
+        $dashboard = AnalyticsDashboard::create([
+            'owner_id' => $this->owner->id,
+            'name' => 'Existing deployed dashboard',
+            'description' => 'Keep original layout and references.',
+            'settings' => ['refresh_seconds' => 60],
+            'version' => 8,
+            'created_at' => '2026-10-01 09:00:00',
+            'updated_at' => '2026-10-02 10:00:00',
+        ]);
+        DB::table('analytics_dashboard_tabs')->insert([
+            'dashboard_id' => $dashboard->id,
+            'key' => 'main',
+            'name' => 'Existing main tab',
+            'position' => 0,
+        ]);
+        $widget = AnalyticsDashboardWidget::create([
+            'dashboard_id' => $dashboard->id,
+            'report_id' => $report->id,
+            'key' => 'deployed_chart',
+            'tab_key' => 'main',
+            'type' => 'report',
+            'x' => 0,
+            'y' => 0,
+            'w' => 12,
+            'h' => 8,
+            'settings' => ['title' => 'Existing report card'],
+            'click_behavior' => ['type' => 'drill'],
+        ]);
+        $dashboardBefore = $dashboard->refresh()->getRawOriginal();
+        $widgetBefore = $widget->refresh()->getRawOriginal();
+        $tabsBefore = DB::table('analytics_dashboard_tabs')->get()->map(fn ($row) => (array) $row)->all();
+        $sourceBefore = $connection->refresh()->getRawOriginal();
+        $reportBefore = $report->refresh()->getRawOriginal();
+        $this->setProfile(array_replace($this->profile, [
+            'host' => 'https://changed-profile.invalid',
+            'port' => 70000,
+            'username' => 'changed_application_admin',
+            'password' => 'changed-admin-secret',
+        ]));
+        $manager->shouldNotReceive('catalog');
+        $manager->shouldNotReceive('driver');
+        config(['analytics.reporting.role' => null, 'analytics.reporting.password' => null]);
+        $this->travel(1)->day();
+
+        $this->runSeeder();
+
+        $this->assertDatabaseCount('analytics_connections', 1);
+        $this->assertDatabaseCount('analytics_reports', 1);
+        $this->assertSame($sourceBefore, AnalyticsConnection::sole()->getRawOriginal());
+        $this->assertSame($reportBefore, AnalyticsReport::sole()->getRawOriginal());
+        $this->assertSame($dashboardBefore, AnalyticsDashboard::sole()->getRawOriginal());
+        $this->assertSame($widgetBefore, AnalyticsDashboardWidget::sole()->getRawOriginal());
+        $this->assertSame($tabsBefore, DB::table('analytics_dashboard_tabs')->get()->map(fn ($row) => (array) $row)->all());
+        $this->assertSame($report->id, AnalyticsDashboardWidget::sole()->report_id);
+        $this->assertSame($dashboard->id, AnalyticsDashboardWidget::sole()->dashboard_id);
+        $this->assertSame($query, AnalyticsReport::sole()->query_definition);
+        $this->assertSame($connection->id, AnalyticsReport::sole()->query_definition['connection_id']);
+        $this->assertDatabaseCount('analytics_dashboards', 1);
+        $this->assertDatabaseCount('analytics_dashboard_widgets', 1);
+        $this->assertDatabaseCount('analytics_dashboard_tabs', 1);
+        foreach (['analytics_folders', 'analytics_dashboard_revisions'] as $table) {
+            $this->assertDatabaseCount($table, 0);
+        }
+    }
+
+    public function test_failed_existing_sync_preserves_saved_credentials_catalog_metadata_and_sync_timestamp(): void
+    {
+        $configuration = array_replace($this->profile, [
+            'host' => 'existing-working-db',
+            'username' => 'existing_report_reader',
+            'password' => 'existing-reader-secret',
+        ]);
+        $connection = AnalyticsConnection::create([
+            'owner_id' => $this->owner->id,
+            'name' => 'Existing working source',
+            'driver' => 'pgsql',
+            'configuration' => $configuration,
+            'catalog' => $this->catalog,
+            'metadata' => ['_postgres_seed_profile' => 'pgsql', 'custom' => ['keep' => true]],
+            'synced_at' => '2026-10-01 09:00:00',
+        ]);
+        $before = $connection->refresh()->getRawOriginal();
+        $this->setProfile(array_replace($this->profile, ['host' => 'https://invalid-profile-host']));
+        $this->options['sync'] = true;
+        $this->manager()->shouldReceive('catalog')->once()->withArgs(function (AnalyticsConnection $source) use ($connection, $configuration, $before) {
+            $this->assertTrue($source->exists);
+            $this->assertSame($connection->id, $source->id);
+            $this->assertSame($configuration, $source->configuration);
+            $this->assertSame($before, $connection->fresh()->getRawOriginal());
+
+            return true;
+        })->andThrow(ValidationException::withMessages(['connection' => 'Existing source is temporarily unreachable.']));
+        $this->travel(1)->minute();
+
+        $exception = $this->invalidSeeder();
+
+        $this->assertArrayHasKey('connection', $exception->errors());
+        $this->assertSame($before, AnalyticsConnection::sole()->getRawOriginal());
+        $this->assertOnlyConnectionArtifacts(1);
+    }
+
+    public function test_existing_source_with_missing_reporting_credentials_is_untouched_without_network_io(): void
+    {
+        $connection = AnalyticsConnection::create([
+            'owner_id' => $this->owner->id,
+            'name' => 'Existing administrative source',
+            'driver' => 'pgsql',
+            'configuration' => $this->profile,
+            'metadata' => ['_postgres_seed_profile' => 'pgsql', 'custom' => ['keep' => true]],
+            'catalog' => $this->catalog,
+            'synced_at' => '2026-10-01 09:00:00',
+        ]);
+        $before = $connection->refresh()->getRawOriginal();
+        config(['analytics.reporting.role' => null, 'analytics.reporting.password' => null]);
+        $this->options['sync'] = false;
+        $manager = $this->manager();
+        $manager->shouldNotReceive('catalog');
+        $manager->shouldNotReceive('driver');
+
+        $this->runSeeder();
+
+        $this->assertSame($before, AnalyticsConnection::sole()->getRawOriginal());
+        $this->assertOnlyConnectionArtifacts(1);
     }
 
     public function test_sources_owned_by_other_users_are_never_reused(): void

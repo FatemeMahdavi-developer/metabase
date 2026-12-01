@@ -3,7 +3,10 @@ import { marked } from 'marked';
 import { analyticsPalette } from './theme';
 import { chartAxes, chartSeriesKey, chartCategoryLabel, chartDefaultPalette, resolveSeriesColors, validChartColor, hasCustomChartColor, chartAreaFill, applyChartTheme } from './chart-style';
 import { uid } from './uid';
-import { nativeTableElement, nativeTablePart } from './native-table';
+import { nativeTableElement, nativeTablePart, nativeTableNode } from './native-table';
+import { columnValueText, resultValueText } from './result-values';
+
+export { columnValueText } from './result-values';
 
 export { uid };
 
@@ -89,8 +92,6 @@ export function tableHtml(result, action = '') {
         rowAction: action, interactive: false,
     }).outerHTML;
 }
-const resultValueText = value => value === null || value === undefined ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
-export const columnValueText = (column, value) => column?.type === 'boolean' && value !== null && value !== undefined ? [true, 1, '1', 'true'].includes(value) ? 'بله' : 'خیر' : resultValueText(value);
 const sameValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const clickable = (node, handler) => {
     node.tabIndex = 0; node.setAttribute('role', 'button'); node.classList.add('mb-data-clickable');
@@ -109,13 +110,13 @@ function tablePagination(page, pageSize, total, truncated) {
         : [1, 2, '…', current, '…', last - 1, last];
     const arrow = direction => {
         const item = nativeTablePart('pagination-' + direction);
-        item.querySelector('button').dataset.page = direction;
+        nativeTableNode(item, 'button', 'pagination-' + direction).dataset.page = direction;
         return item;
     };
     const items = pages.map(value => {
         const item = nativeTablePart('pagination-' + (typeof value !== 'number' ? 'ellipsis' : value === current ? 'active' : 'page'));
-        const control = item.querySelector('button');
-        item.querySelector('.fi-pagination-item-label').textContent = typeof value === 'number' ? String(value) : '…';
+        const control = nativeTableNode(item, 'button', 'pagination-item');
+        nativeTableNode(item, '.fi-pagination-item-label', 'pagination-item/label').textContent = typeof value === 'number' ? String(value) : '…';
         if (typeof value === 'number') {
             control.dataset.page = value - 1;
             control.setAttribute('aria-label', 'صفحه ' + value);
@@ -123,18 +124,23 @@ function tablePagination(page, pageSize, total, truncated) {
         } else item.setAttribute('aria-hidden', 'true');
         return item;
     });
-    const numbered = footer.querySelector('.fi-pagination-items');
+    // A host view may keep the semantic list while changing its CSS classes.
+    const numbered = nativeTableNode(footer, '.fi-pagination-items, .soar-pagination-items, ol, ul', 'pagination/items');
     numbered.replaceChildren(...(page > 0 ? [arrow('previous')] : []), ...items, ...(current < last ? [arrow('next')] : []));
     if (last === 1) numbered.hidden = true;
     for (const direction of ['previous', 'next']) {
-        const control = footer.querySelector('.fi-pagination-' + direction + '-btn');
+        const control = footer.querySelector('.fi-pagination-' + direction + '-btn, button[rel="' + (direction === 'previous' ? 'prev' : 'next') + '"]');
+        if (!control) continue; // Optional compact controls; numbered arrows remain available.
         if ((direction === 'previous' && page === 0) || (direction === 'next' && current >= last)) control.remove();
         else control.dataset.page = direction;
     }
     const values = { first: format(total ? page * pageSize + 1 : 0), last: format(Math.min(current * pageSize, total)), total: format(total) };
-    footer.querySelector('.fi-pagination-overview').textContent = footer.dataset.overviewTemplate.replace(/\{(first|last|total)\}/g, (_, key) => values[key]) + (truncated ? ' (نتیجه محدود شده)' : '');
+    // SOAR overrides this optional summary with its own component class.
+    // A host that omits the summary must still be able to render its table.
+    const overview = footer.querySelector('.fi-pagination-overview, .soar-pagination-overview, [data-native-pagination-overview]');
+    if (overview) overview.textContent = footer.dataset.overviewTemplate.replace(/\{(first|last|total)\}/g, (_, key) => values[key]) + (truncated ? ' (نتیجه محدود شده)' : '');
     const sizes = [...new Set([10, 25, 50, 100, pageSize])].sort((a, b) => a - b);
-    footer.querySelectorAll('.fi-pagination-records-per-page-select select').forEach(select => {
+    footer.querySelectorAll('.fi-pagination-records-per-page-select select, .soar-pagination-select select').forEach(select => {
         select.dataset.tablePageSize = '';
         select.setAttribute('aria-label', footer.dataset.pageSizeLabel);
         select.replaceChildren(...sizes.map(size => {
@@ -154,7 +160,8 @@ export function mountTable(container, result, settings = {}, onClick = null) {
     let busy = false; let revision = 0; let searchTimer;
     let pageSize = Math.max(5, Math.min(100, Math.trunc(Number(settings.page_size) || 25)));
     if (remote) pageSize = result.meta.pagination.page_size;
-    const columns = settings.visible_columns?.length ? result.columns.filter(column => settings.visible_columns.includes(column.key)) : result.columns;
+    const visibleColumns = () => settings.visible_columns?.length ? result.columns.filter(column => settings.visible_columns.includes(column.key)) : result.columns;
+    let columns = visibleColumns();
     const pageOptions = () => ({ page: page + 1, page_size: pageSize, search, sort: sort ? { key: sort.key, direction: sort.direction === -1 ? 'desc' : 'asc' } : null });
     const context = (column, row, event, anchor) => ({ column_key: column.key, row_index: row ? result.rows.indexOf(row) : null, kind: row ? 'cell' : 'header', event, anchor, result_signature: result.meta?.result_signature, ...(remote ? { pagination: pageOptions() } : {}) });
     const setBusy = value => {
@@ -172,6 +179,7 @@ export function mountTable(container, result, settings = {}, onClick = null) {
             const next = await settings._fetch_page(pageOptions(), () => revision === requestRevision && container.isConnected);
             if (!next || revision !== requestRevision || !container.isConnected) return false;
             result = next;
+            columns = visibleColumns();
             const pagination = result.meta.pagination;
             page = pagination.page - 1; pageSize = pagination.page_size; search = pagination.search;
             sort = pagination.sort ? { key: pagination.sort.key, direction: pagination.sort.direction === 'desc' ? -1 : 1 } : null;
@@ -197,8 +205,18 @@ export function mountTable(container, result, settings = {}, onClick = null) {
     const paint = (restoreSearch = false) => {
         const selection = container.querySelector('[data-result-search]')?.selectionStart;
         const term = search.trim().toLocaleLowerCase();
-        const rows = remote ? result.rows : result.rows.filter(row => !term || columns.some(column => columnValueText(column, row[column.key]).toLocaleLowerCase().includes(term)));
-        if (sort && !remote) rows.sort((a, b) => { const x = a[sort.key], y = b[sort.key]; const numeric = columns.find(column => column.key === sort.key)?.type === 'number'; const comparison = x == null && y == null ? 0 : x == null ? -1 : y == null ? 1 : numeric && Number.isFinite(Number(x)) && Number.isFinite(Number(y)) ? Number(x) - Number(y) : String(x).localeCompare(String(y), 'fa'); return comparison * sort.direction; });
+        const rows = remote ? result.rows : result.rows.filter(row => !term || columns.some(column => [columnValueText(column, row[column.key]), resultValueText(row[column.key])].some(value => value.toLocaleLowerCase().includes(term))));
+        if (sort && !remote) rows.sort((a, b) => {
+            const x = a[sort.key], y = b[sort.key];
+            const column = columns.find(column => column.key === sort.key);
+            const dateX = column?.type === 'date' ? column.sort_values?.[x] : undefined;
+            const dateY = column?.type === 'date' ? column.sort_values?.[y] : undefined;
+            const comparison = x == null && y == null ? 0 : x == null ? -1 : y == null ? 1
+                : Number.isFinite(dateX) && Number.isFinite(dateY) ? dateX - dateY
+                : column?.type === 'number' && Number.isFinite(Number(x)) && Number.isFinite(Number(y)) ? Number(x) - Number(y)
+                : String(x).localeCompare(String(y), 'fa');
+            return comparison * sort.direction;
+        });
         const total = remote ? result.meta.pagination.total : rows.length;
         page = Math.max(0, Math.min(page, Math.max(0, Math.ceil(total / pageSize) - 1)));
         const slice = remote ? rows : rows.slice(page * pageSize, (page + 1) * pageSize);
@@ -234,10 +252,10 @@ export function mountTable(container, result, settings = {}, onClick = null) {
         });
         container.querySelectorAll('[data-table-page-size]').forEach(select => { select.onchange = async event => {
             if (busy) return;
-            const compact = event.target.closest('label').classList.contains('fi-compact');
+            const selectIndex = [...container.querySelectorAll('[data-table-page-size]')].indexOf(event.target);
             pageSize = Number(event.target.value); page = 0;
             if (remote) { if (!await refresh()) return; } else paint();
-            container.querySelector('.fi-pagination-records-per-page-select' + (compact ? '.fi-compact' : ':not(.fi-compact)') + ' select')?.focus({ preventScroll: true });
+            container.querySelectorAll('[data-table-page-size]')[selectIndex]?.focus({ preventScroll: true });
         }; });
         const input = container.querySelector('[data-result-search]');
         if (input) {
@@ -271,8 +289,8 @@ function mountPivot(container, result, settings, onClick) {
     const value = (row, column) => sum(matches(row, column).map(item => item[measure.key]));
     const format = number => number === null ? '—' : new Intl.NumberFormat('fa-IR', { maximumFractionDigits: Number(settings.decimals || 0) }).format(number);
     const matrixColumns = [
-        { key: 'dimension', label: rowColumn.label + ' / ' + columnColumn.label },
-        ...columns.map((column, index) => ({ key: 'value-' + index, label: resultValueText(column), type: 'number' })),
+        { ...rowColumn, key: 'dimension', label: rowColumn.label + ' / ' + columnColumn.label },
+        ...columns.map((column, index) => ({ key: 'value-' + index, label: columnValueText(columnColumn, column), type: 'number' })),
         { key: 'total', label: 'مجموع', type: 'number' },
     ];
     const matrixRows = rows.map(row => ({
@@ -287,19 +305,23 @@ function mountPivot(container, result, settings, onClick) {
     });
     const root = nativeTableElement({
         result: { rows: matrixRows }, columns: matrixColumns, rows: matrixRows, interactive: false,
-        formatCell: (row, column) => column.type === 'number' ? format(row[column.key]) : resultValueText(row[column.key]),
+        formatCell: (row, column) => column.type === 'number' ? format(row[column.key]) : columnValueText(column, row[column.key]),
     });
     const table = root.querySelector('.fi-ta-table');
     table.classList.add('mb-pivot');
     table.querySelectorAll('thead th').forEach((header, index) => {
         header.scope = 'col';
-        if (index > 0 && index <= columns.length) header.dataset.pivotColumn = index - 1;
+        if (index > 0 && index <= columns.length) {
+            header.dataset.pivotColumn = index - 1;
+            if (columnColumn.type === 'date') header.querySelector('span').dir = 'ltr';
+        }
     });
     table.querySelectorAll('tbody tr').forEach((record, rowIndex) => {
         const isTotal = rowIndex === rows.length;
         const heading = nativeTablePart('header-none');
         const label = document.createElement(isTotal ? 'strong' : 'span');
-        label.textContent = resultValueText(matrixRows[rowIndex].dimension);
+        label.textContent = isTotal ? matrixRows[rowIndex].dimension : columnValueText(rowColumn, matrixRows[rowIndex].dimension);
+        if (!isTotal && rowColumn.type === 'date') label.dir = 'ltr';
         heading.querySelector('[data-table-sort]').replaceWith(label);
         heading.scope = 'row';
         if (!isTotal) heading.dataset.pivotRow = rowIndex;
@@ -380,7 +402,7 @@ export function visualize(container, result, display, settings = {}, onClick = n
     if (display === 'number') {
         const column = result.columns.find(item => item.key === settings.y) || metrics[0] || numeric[0] || result.columns[0];
         const value = result.rows[0][column.key];
-        const formatted = column.type === 'boolean' ? columnValueText(column, value) : value === null || value === undefined ? '—' : Number.isFinite(Number(value)) ? new Intl.NumberFormat('fa-IR', { minimumFractionDigits: Number(settings.decimals || 0), maximumFractionDigits: Number(settings.decimals || 0) }).format(value) : String(value);
+        const formatted = ['boolean', 'date'].includes(column.type) ? columnValueText(column, value) : value === null || value === undefined ? '—' : Number.isFinite(Number(value)) ? new Intl.NumberFormat('fa-IR', { minimumFractionDigits: Number(settings.decimals || 0), maximumFractionDigits: Number(settings.decimals || 0) }).format(value) : String(value);
         container.innerHTML = '<div class="mb-stat"><div class="mb-stat-value">' + e(settings.prefix || '') + e(formatted) + e(settings.suffix || '') + '</div><div class="mb-stat-caption">' + e(settings.caption || 'نتیجهٔ گزارش') + '</div></div>';
         if (canClick(column)) clickable(container.querySelector('.mb-stat'), event => emit(result.rows[0], column, event, container.querySelector('.mb-stat'), { series_key: chartSeriesKey('metric', column.key, null), color: keyColor(chartSeriesKey('metric', column.key, null)), series_label: column.label }));
         return null;
@@ -412,15 +434,7 @@ export function visualize(container, result, display, settings = {}, onClick = n
         });
     }
     const percentFormat = value => new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 1 }).format(value) + '%';
-    const sameYear = new Set(labelValues.filter(value => typeof value === 'string').map(value => value.slice(0, 4))).size === 1;
-    const compactTimeTick = label => {
-        if (x.type !== 'date' || !x.grain || typeof label !== 'string') return label;
-        const match = label.match(/^(\d{4})-(\d{2})-(\d{2})/); if (!match) return label;
-        if (x.grain === 'year') return match[1];
-        if (x.grain === 'quarter') return 'Q' + Math.ceil(Number(match[2]) / 3) + (sameYear ? '' : ' ' + match[1]);
-        return new Intl.DateTimeFormat('en-US', { month: 'short', ...(x.grain === 'month' ? {} : { day: 'numeric' }), ...(sameYear ? {} : { year: '2-digit' }), timeZone: 'UTC' }).format(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))));
-    };
-    const categoryTicks = x.type === 'date' && x.grain && display !== 'scatter' ? { maxRotation: 0, callback: function (value) { return compactTimeTick(this.getLabelForValue(value)); } } : {};
+    const categoryTicks = x.type === 'date' && display !== 'scatter' ? { maxRotation: 0 } : {};
     const circularRow = (chart, index) => {
         const row = result.rows[index]; const value = Number(row[metrics[0].key]) || 0;
         const total = result.rows.reduce((sum, item, rowIndex) => sum + (chart.getDataVisibility(rowIndex) ? Number(item[metrics[0].key]) || 0 : 0), 0);
@@ -455,7 +469,7 @@ export function visualize(container, result, display, settings = {}, onClick = n
     };
     const theme = palette();
     const centerPlugin = { id: 'analytics-donut-center', afterDraw: currentChart => {
-        paintCenter(currentChart);
+        if (currentChart.canvas === canvas) paintCenter(currentChart);
         if (!circular || !['inside', 'both'].includes(settings.percent_visibility)) return;
         const context = currentChart.ctx; context.save(); context.textAlign = 'center'; context.textBaseline = 'middle'; context.font = `bold 10px ${palette().fontFamily}`;
         currentChart.getDatasetMeta(0).data.forEach((arc, index) => {

@@ -13,16 +13,21 @@ class AnalyticsFloatingFieldFixture extends Component implements HasForms
     use InteractsWithForms;
 
     public array $workbenchData = [];
+
     public string $workbenchKind = 'folder';
+
     public string $workbenchRequest = 'floating-fields-fixture';
+
     public string $workbenchError = '';
+
     public array $workbenchContext = [];
 
-    public function mount(): void
+    public function mount(bool $prefilled = false): void
     {
         $this->workbenchForm->fill([
-            'name' => '', 'direction' => null, 'report_id' => null, 'suggestions' => [],
-            'content' => '', 'limit' => 0, 'copy_reports' => false,
+            'name' => $prefilled ? 'گزارش ذخیره‌شده' : '', 'direction' => $prefilled ? 'asc' : null,
+            'report_id' => $prefilled ? 'books' : null, 'suggestions' => $prefilled ? ['books'] : [],
+            'content' => $prefilled ? 'توضیح ذخیره‌شده' : '', 'limit' => 0, 'copy_reports' => false,
             'parameters' => [['key' => 'token', 'type' => 'text', 'default' => '', 'required' => false]],
         ]);
     }
